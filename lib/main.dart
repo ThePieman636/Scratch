@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
-import 'course_map_screen.dart'; // 👈 Imports the map UI screen into the launcher
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'screens/scorecard_screen.dart';
 
 void main() {
-  runApp(const MyApp());
+  runApp(
+    const ProviderScope(
+      child: MyApp(),
+    ), // Wraps the whole app so providers can work anywhere.
+  );
 }
 
 class MyApp extends StatelessWidget {
@@ -11,13 +16,10 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Scratch Golf App',
+      title: 'Scratch',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        primarySwatch: Colors.green,
-        useMaterial3: true,
-      ),
-      home: const CourseMapScreen(), // 👈 Sets your golf map as the starting screen
+      theme: ThemeData(primarySwatch: Colors.green, useMaterial3: true),
+      home: const ScorecardScreen(),
     );
   }
 }
