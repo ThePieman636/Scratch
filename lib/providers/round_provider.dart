@@ -1,3 +1,5 @@
+//Round Provider. Gets the hole information
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/round.dart';
 import '../data/sample_round.dart';
@@ -14,6 +16,7 @@ class RoundNotifier extends StateNotifier<Round> {
     updatedHoles[holeIndex] = updatedHoles[holeIndex].copyWith(
       score: updatedHoles[holeIndex].score + delta,
     ); //Triggers UI rebuild
+    state = state.copyWith(holes: updatedHoles); 
   }
 }
 
