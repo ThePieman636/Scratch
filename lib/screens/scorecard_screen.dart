@@ -27,12 +27,12 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
           children: [
             Text(
               'Hole ${hole.number}',
-              style: const TextStyle(fontSize: 32, fontWeight: FontWeight.bold),
+              style: TextStyle(fontSize: 32, fontWeight: FontWeight.bold, color: Theme.of(context).colorScheme.primary),
             ),
             const SizedBox(height: 8),
             Text(
               'Par ${hole.par}',
-              style: const TextStyle(fontSize: 20, color: Colors.grey),
+              style: TextStyle(fontSize: 20, color: Theme.of(context).colorScheme.secondary),
             ),
             const SizedBox(height: 32),
             Row(
@@ -84,6 +84,46 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                 ),
               ],
             ),
+            
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: [
+                // Fairway hit doesn't apply on par 3s, so skip it entirely
+                // when this hole's par is 3 — an `if` right inside a
+                // widget list is valid Dart: include the widget, or don't.
+                if (hole.par != 3)
+                  Column(
+                    children: [
+                      Text('Fairway', style: TextStyle(color: Theme.of(context).colorScheme.secondary)),
+                      IconButton(
+                        icon: Icon(
+                          hole.fairwayHit ? Icons.check_circle : Icons.circle_outlined,
+                          color: hole.fairwayHit
+                              ? Theme.of(context).colorScheme.primary
+                              : Theme.of(context).colorScheme.secondary,
+                        ),
+                        onPressed: () => ref.read(roundProvider.notifier).toggleFairwayHit(currentHole),
+                      ),
+                    ],
+                  ),
+                Column(
+                  children: [
+                    Text('GIR', style: TextStyle(color: Theme.of(context).colorScheme.secondary)),
+                    IconButton(
+                      icon: Icon(
+                        hole.greenInRegulation ? Icons.check_circle : Icons.circle_outlined,
+                        color: hole.greenInRegulation
+                            ? Theme.of(context).colorScheme.primary
+                            : Theme.of(context).colorScheme.secondary,
+                      ),
+                      onPressed: () => ref.read(roundProvider.notifier).toggleGreenInRegulation(currentHole),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+
             const SizedBox(height: 24),
             ElevatedButton(
               onPressed: () {
