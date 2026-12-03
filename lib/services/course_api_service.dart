@@ -2,10 +2,10 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 
+import '../config/app_config.dart';
 import '../models/course.dart';
 
 enum CourseApiErrorType {
@@ -48,10 +48,7 @@ class CourseApiService {
            : baseUrl;
 
   String? _resolveApiKey() {
-    final envKey = dotenv.isInitialized
-        ? dotenv.env['Scratch_Course_API_Key']
-        : null;
-    final key = (_injectedApiKey ?? envKey ?? '').trim();
+    final key = (_injectedApiKey ?? AppConfig.courseApiKey ?? '').trim();
     return key.isEmpty ? null : key;
   }
 
