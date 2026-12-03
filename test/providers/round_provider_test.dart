@@ -116,5 +116,55 @@ void main() {
       expect(round.holes[1].yardage, 192);
       expect(round.holes[1].fairwayHit, isNull);
     });
+
+    test('addShot and deleteShot track and renumber shots per hole', () {
+      final notifier = container.read(roundProvider.notifier);
+
+      notifier.addShot(
+        holeNumber: 1,
+        club: 'Driver',
+        startLat: 36.5685,
+        startLng: -121.949,
+        endLat: 36.5705,
+        endLng: -121.949,
+        distanceYards: 245,
+      );
+      notifier.addShot(
+        holeNumber: 1,
+        club: '8i',
+        startLat: 36.5705,
+        startLng: -121.949,
+        endLat: 36.5718,
+        endLng: -121.949,
+        distanceYards: 150,
+      );
+      notifier.addShot(
+        holeNumber: 2,
+        club: '7i',
+        startLat: 36.5720,
+        startLng: -121.949,
+        endLat: 36.5734,
+        endLng: -121.949,
+        distanceYards: 165,
+      );
+
+      var round = container.read(roundProvider);
+      expect(round.shotsForHole(1).length, 2);
+      expect(round.shotsForHole(1)[0].shotNumber, 1);
+      expect(round.shotsForHole(1)[1].shotNumber, 2);
+      expect(round.shotsForHole(2).single.shotNumber, 1);
+
+      // Delete first shot on hole 1 -> second shot becomes #1; hole 2 untouched.
+      notifier.deleteShot(holeNumber: 1, shotNumber: 1);
+      round = container.read(roundProvider);
+      expect(round.shotsForHole(1).length, 1);
+      expect(round.shotsForHole(1).single.shotNumber, 1);
+      expect(round.shotsForHole(1).single.club, '8i');
+      expect(round.shotsForHole(2).single.club, '7i');
+
+      // Starting a new round clears all tracked shots.
+      notifier.startNewRound(courseName: 'Fresh', length: RoundLength.nine);
+      expect(container.read(roundProvider).shots, isEmpty);
+    });
   });
 }

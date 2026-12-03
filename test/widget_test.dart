@@ -9,6 +9,23 @@ import 'package:http/testing.dart';
 import 'package:scratch/data/round_repository.dart';
 import 'package:scratch/main.dart';
 import 'package:scratch/services/course_api_service.dart';
+import 'package:scratch/services/location_service.dart';
+
+class _FakeLocationService extends LocationService {
+  final List<GpsCoordinate> positions;
+  final LocationException? errorToThrow;
+  int _index = 0;
+
+  _FakeLocationService({this.positions = const [], this.errorToThrow});
+
+  @override
+  Future<GpsCoordinate> getCurrentPosition() async {
+    if (errorToThrow != null) throw errorToThrow!;
+    final coord = positions[_index % positions.length];
+    _index++;
+    return coord;
+  }
+}
 
 void main() {
   testWidgets(
@@ -69,6 +86,7 @@ void main() {
       expect(find.text('5'), findsOneWidget);
 
       // Finish round -> active SummaryScreen shows Save & Done.
+      await tester.ensureVisible(find.text('Finish Round'));
       await tester.tap(find.text('Finish Round'));
       await tester.pumpAndSettle();
       expect(find.text('Round Summary'), findsOneWidget);
@@ -101,58 +119,65 @@ void main() {
   );
 
   testWidgets(
-    'Course search flow: explicit Search button, tee selection, and pre-filled par/yardage',
+    'Course search flow (OpenGolfAPI): explicit Search button, tee selection, and pre-filled par/yardage',
     (WidgetTester tester) async {
       var searchCalls = 0;
       var detailCalls = 0;
 
       final mockClient = MockClient((request) async {
-        if (request.url.path == '/v1/search') {
+        if (request.url.path == '/api/v1/courses/search') {
           searchCalls++;
           return http.Response(
             jsonEncode({
               'courses': [
                 {
-                  'id': '7k2m9qb4',
+                  'id': '40977ee8-33ee-4195-b6a2-99a4ca83c2bc',
                   'club_name': 'Pinehurst Resort',
                   'course_name': 'Course No. 2',
-                  'location': {'city': 'Pinehurst', 'state': 'NC'},
+                  'city': 'Pinehurst',
+                  'state': 'NC',
                 },
               ],
             }),
             200,
           );
         }
-        if (request.url.path == '/v1/courses/7k2m9qb4') {
+        if (request.url.path ==
+            '/api/v1/courses/40977ee8-33ee-4195-b6a2-99a4ca83c2bc') {
           detailCalls++;
           return http.Response(
             jsonEncode({
-              'id': '7k2m9qb4',
+              'id': '40977ee8-33ee-4195-b6a2-99a4ca83c2bc',
               'club_name': 'Pinehurst Resort',
               'course_name': 'Course No. 2',
-              'location': {'city': 'Pinehurst', 'state': 'NC'},
-              'tees': {
-                'male': [
-                  {
-                    'tee_name': 'Blue',
-                    'total_yards': 6950,
-                    'par_total': 70,
-                    'holes': List.generate(
-                      18,
-                      (i) => {'par': i == 0 ? 5 : 4, 'yardage': 510 - i},
-                    ),
-                  },
-                  {
-                    'tee_name': 'White',
-                    'total_yards': 6320,
-                    'par_total': 70,
-                    'holes': List.generate(
-                      18,
-                      (i) => {'par': i == 0 ? 4 : 4, 'yardage': 395 - i},
-                    ),
-                  },
-                ],
-              },
+              'city': 'Pinehurst',
+              'state': 'NC',
+              'tees': [
+                {
+                  'tee_key': 'blue-male',
+                  'tee_name': 'Blue',
+                  'tee_color': 'blue',
+                  'gender': 'Male',
+                  'yardage': 6950,
+                  'par': 70,
+                },
+                {
+                  'tee_key': 'white-male',
+                  'tee_name': 'White',
+                  'tee_color': 'white',
+                  'gender': 'Male',
+                  'yardage': 6320,
+                  'par': 70,
+                },
+              ],
+              'holes_data': List.generate(
+                18,
+                (i) => {
+                  'number': i + 1,
+                  'par': i == 0 ? 4 : 4,
+                  'yardages': {'blue': 445 - i, 'white': 395 - i},
+                },
+              ),
             }),
             200,
           );
@@ -167,7 +192,7 @@ void main() {
               InMemoryRoundRepository(),
             ),
             courseApiServiceProvider.overrideWithValue(
-              CourseApiService(client: mockClient, apiKey: 'test_key'),
+              CourseApiService(client: mockClient),
             ),
           ],
           child: const MyApp(),
@@ -212,4 +237,120 @@ void main() {
       expect(find.text('1 / 9'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'GPS shot tracking logs distance, shows on summary, deletes shot, and handles denied permissions',
+    (WidgetTester tester) async {
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5685, longitude: -121.9490),
+          GpsCoordinate(latitude: 36.5705, longitude: -121.9490),
+        ],
+      );
+      final expectedYards = fakeLocation.distanceInYards(
+        startLat: 36.5685,
+        startLng: -121.9490,
+        endLat: 36.5705,
+        endLng: -121.9490,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Start a custom 9-hole round.
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'GPS Course');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      // Tap Start Shot -> pick Driver -> tap End Shot.
+      await tester.ensureVisible(find.text('Start Shot'));
+      await tester.tap(find.text('Start Shot'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Driver'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('End Shot'), findsOneWidget);
+      await tester.ensureVisible(find.text('End Shot'));
+      await tester.tap(find.text('End Shot'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('#1 Driver — $expectedYards yds'), findsOneWidget);
+
+      // Verify tracked shot carries through to SummaryScreen and saved history.
+      await tester.ensureVisible(find.text('Finish Round'));
+      await tester.tap(find.text('Finish Round'));
+      await tester.pumpAndSettle();
+      expect(find.text('Shots Tracked (1)'), findsOneWidget);
+      expect(
+        find.text('Hole 1 • #1 Driver — $expectedYards yds'),
+        findsOneWidget,
+      );
+
+      // Go back to ScorecardScreen and delete the shot.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byIcon(Icons.delete_outline));
+      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.pumpAndSettle();
+      expect(find.text('#1 Driver — $expectedYards yds'), findsNothing);
+    },
+  );
+
+  testWidgets('GPS shot tracking displays graceful error when permission denied', (
+    WidgetTester tester,
+  ) async {
+    final deniedLocation = _FakeLocationService(
+      errorToThrow: const LocationException(
+        'Location permission denied. Allow location access to measure GPS shot distances.',
+        type: LocationErrorType.permissionDenied,
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          roundRepositoryProvider.overrideWithValue(InMemoryRoundRepository()),
+          locationServiceProvider.overrideWithValue(deniedLocation),
+        ],
+        child: const MyApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start New Round'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Custom Course'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'Denied Course');
+    await tester.tap(find.text('Start Round'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.text('Start Shot'));
+    await tester.tap(find.text('Start Shot'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Driver'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text(
+        'Location permission denied. Allow location access to measure GPS shot distances.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Start Shot'), findsOneWidget);
+  });
 }

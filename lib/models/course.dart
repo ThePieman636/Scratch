@@ -24,9 +24,27 @@ class CourseLocation {
       city: json['city'] as String?,
       state: json['state'] as String?,
       country: json['country'] as String?,
-      latitude: (json['latitude'] as num?)?.toDouble(),
-      longitude: (json['longitude'] as num?)?.toDouble(),
+      latitude: ((json['latitude'] ?? json['lat']) as num?)?.toDouble(),
+      longitude: ((json['longitude'] ?? json['lng']) as num?)?.toDouble(),
     );
+  }
+
+  static CourseLocation? fromCourseJson(Map<String, dynamic> json) {
+    final nested = json['location'];
+    if (nested is Map) {
+      return CourseLocation.fromJson(Map<String, dynamic>.from(nested));
+    }
+    final hasTopLevelLocation =
+        json['city'] != null ||
+        json['state'] != null ||
+        json['country'] != null ||
+        json['address'] != null ||
+        json['latitude'] != null ||
+        json['lat'] != null ||
+        json['longitude'] != null ||
+        json['lng'] != null;
+    if (!hasTopLevelLocation) return null;
+    return CourseLocation.fromJson(json);
   }
 
   String? get displayLabel {
@@ -56,13 +74,15 @@ class CourseHole {
   factory CourseHole.fromJson(
     Map<String, dynamic> json, {
     required int fallbackNumber,
+    int? yardageOverride,
   }) {
     final rawNumber = json['hole_number'] ?? json['number'];
+    final rawHandicap = json['handicap_index'] ?? json['handicap'];
     return CourseHole(
       number: rawNumber is num ? rawNumber.toInt() : fallbackNumber,
       par: (json['par'] as num).toInt(),
-      yardage: (json['yardage'] as num?)?.toInt(),
-      handicap: (json['handicap'] as num?)?.toInt(),
+      yardage: yardageOverride ?? (json['yardage'] as num?)?.toInt(),
+      handicap: rawHandicap is num ? rawHandicap.toInt() : null,
     );
   }
 }
@@ -88,22 +108,39 @@ class TeeBox {
     required this.holes,
   });
 
-  factory TeeBox.fromJson(Map<String, dynamic> json, {required String gender}) {
-    final rawHoles = (json['holes'] as List<dynamic>? ?? const <dynamic>[]);
-    final parsedHoles = List<CourseHole>.generate(rawHoles.length, (index) {
-      final holeMap = Map<String, dynamic>.from(rawHoles[index] as Map);
-      return CourseHole.fromJson(holeMap, fallbackNumber: index + 1);
-    });
+  factory TeeBox.fromJson(
+    Map<String, dynamic> json, {
+    required String gender,
+    List<CourseHole>? sharedHoles,
+  }) {
+    final rawHoles = json['holes'];
+    final List<CourseHole> parsedHoles;
+    if (sharedHoles != null) {
+      parsedHoles = sharedHoles;
+    } else if (rawHoles is List) {
+      parsedHoles = List<CourseHole>.generate(rawHoles.length, (index) {
+        final holeMap = Map<String, dynamic>.from(rawHoles[index] as Map);
+        return CourseHole.fromJson(holeMap, fallbackNumber: index + 1);
+      });
+    } else {
+      parsedHoles = const [];
+    }
+
+    final rawSlope = json['slope'] ?? json['slope_rating'];
+    final rawTotalYards = json['yardage'] ?? json['total_yards'];
+    final rawParTotal = json['par'] ?? json['par_total'];
+    final rawHoleCount = json['number_of_holes'];
 
     return TeeBox(
       teeName: (json['tee_name'] as String?) ?? 'Standard',
       gender: gender,
       courseRating: (json['course_rating'] as num?)?.toDouble(),
-      slopeRating: (json['slope_rating'] as num?)?.toInt(),
-      totalYards: (json['total_yards'] as num?)?.toInt(),
-      parTotal: (json['par_total'] as num?)?.toInt(),
-      numberOfHoles:
-          (json['number_of_holes'] as num?)?.toInt() ?? parsedHoles.length,
+      slopeRating: rawSlope is num ? rawSlope.toInt() : null,
+      totalYards: rawTotalYards is num ? rawTotalYards.toInt() : null,
+      parTotal: rawParTotal is num ? rawParTotal.toInt() : null,
+      numberOfHoles: rawHoleCount is num
+          ? rawHoleCount.toInt()
+          : parsedHoles.length,
       holes: List<CourseHole>.unmodifiable(parsedHoles),
     );
   }
@@ -125,8 +162,6 @@ class TeeBox {
 }
 
 class CourseSummary {
-  /// Course ID from GolfCourseAPI (8-char alphanumeric string in v1.4+, also
-  /// accepts legacy numeric IDs via `.toString()`).
   final String id;
   final String clubName;
   final String courseName;
@@ -140,14 +175,12 @@ class CourseSummary {
   });
 
   factory CourseSummary.fromJson(Map<String, dynamic> json) {
-    final locationJson = json['location'];
     return CourseSummary(
       id: json['id'].toString(),
       clubName: (json['club_name'] as String?) ?? '',
-      courseName: (json['course_name'] as String?) ?? '',
-      location: locationJson is Map
-          ? CourseLocation.fromJson(Map<String, dynamic>.from(locationJson))
-          : null,
+      courseName:
+          (json['course_name'] as String?) ?? (json['name'] as String?) ?? '',
+      location: CourseLocation.fromCourseJson(json),
     );
   }
 
@@ -176,33 +209,145 @@ class Course {
   String get displayName => _formatCourseDisplayName(clubName, courseName);
 
   factory Course.fromJson(Map<String, dynamic> json) {
-    final locationJson = json['location'];
     final teesJson = json['tees'];
+    final rawHolesData = json['holes_data'] is List
+        ? json['holes_data'] as List<dynamic>
+        : (json['holes'] is List ? json['holes'] as List<dynamic> : const []);
 
-    List<TeeBox> parseGenderTees(String gender) {
-      if (teesJson is! Map) return const [];
-      final raw = teesJson[gender];
-      if (raw is! List) return const [];
-      return raw
-          .whereType<Map>()
-          .map(
-            (tee) =>
-                TeeBox.fromJson(Map<String, dynamic>.from(tee), gender: gender),
-          )
-          .toList();
+    final holeMaps =
+        rawHolesData
+            .whereType<Map>()
+            .map((h) => Map<String, dynamic>.from(h))
+            .toList()
+          ..sort((a, b) {
+            final numA = ((a['number'] ?? a['hole_number']) as num?)?.toInt();
+            final numB = ((b['number'] ?? b['hole_number']) as num?)?.toInt();
+            return (numA ?? 0).compareTo(numB ?? 0);
+          });
+
+    final male = <TeeBox>[];
+    final female = <TeeBox>[];
+
+    if (teesJson is List) {
+      // OpenGolfAPI format: flat list of tees with `gender`, `tee_color`,
+      // `tee_name`, `tee_key`, and course-level `holes_data` with per-tee
+      // `yardages` maps.
+      for (final item in teesJson.whereType<Map>()) {
+        final teeMap = Map<String, dynamic>.from(item);
+        final rawGender = (teeMap['gender'] as String? ?? 'male')
+            .trim()
+            .toLowerCase();
+        final gender = rawGender.startsWith('f') ? 'female' : 'male';
+        final holesForTee = _buildHolesForOpenGolfTee(teeMap, holeMaps);
+        final tee = TeeBox.fromJson(
+          teeMap,
+          gender: gender,
+          sharedHoles: holesForTee.isNotEmpty ? holesForTee : null,
+        );
+        if (gender == 'female') {
+          female.add(tee);
+        } else {
+          male.add(tee);
+        }
+      }
+    } else if (teesJson is Map) {
+      // Grouped format: {"male": [...], "female": [...]}
+      for (final gender in const ['male', 'female']) {
+        final raw = teesJson[gender];
+        if (raw is! List) continue;
+        for (final item in raw.whereType<Map>()) {
+          final tee = TeeBox.fromJson(
+            Map<String, dynamic>.from(item),
+            gender: gender,
+          );
+          if (gender == 'female') {
+            female.add(tee);
+          } else {
+            male.add(tee);
+          }
+        }
+      }
+    }
+
+    // If OpenGolfAPI returned hole data but no explicit tee rows, expose a
+    // Standard tee so players still get real pars.
+    if (male.isEmpty && female.isEmpty && holeMaps.isNotEmpty) {
+      final standardHoles = List<CourseHole>.generate(holeMaps.length, (index) {
+        final map = holeMaps[index];
+        return CourseHole.fromJson(map, fallbackNumber: index + 1);
+      });
+      final totalPar = standardHoles.fold<int>(0, (sum, h) => sum + h.par);
+      male.add(
+        TeeBox(
+          teeName: 'Standard',
+          gender: 'male',
+          parTotal: (json['par'] as num?)?.toInt() ?? totalPar,
+          totalYards: (json['yardage'] as num?)?.toInt(),
+          numberOfHoles: standardHoles.length,
+          holes: List<CourseHole>.unmodifiable(standardHoles),
+        ),
+      );
     }
 
     return Course(
       id: json['id'].toString(),
       clubName: (json['club_name'] as String?) ?? '',
-      courseName: (json['course_name'] as String?) ?? '',
-      location: locationJson is Map
-          ? CourseLocation.fromJson(Map<String, dynamic>.from(locationJson))
-          : null,
-      maleTees: List<TeeBox>.unmodifiable(parseGenderTees('male')),
-      femaleTees: List<TeeBox>.unmodifiable(parseGenderTees('female')),
+      courseName:
+          (json['course_name'] as String?) ?? (json['name'] as String?) ?? '',
+      location: CourseLocation.fromCourseJson(json),
+      maleTees: List<TeeBox>.unmodifiable(male),
+      femaleTees: List<TeeBox>.unmodifiable(female),
     );
   }
+}
+
+List<CourseHole> _buildHolesForOpenGolfTee(
+  Map<String, dynamic> teeMap,
+  List<Map<String, dynamic>> holeMaps,
+) {
+  if (holeMaps.isEmpty) return const [];
+
+  final candidateKeys = <String>[];
+  void addKey(Object? raw) {
+    if (raw is String && raw.trim().isNotEmpty) {
+      candidateKeys.add(raw.trim().toLowerCase());
+    }
+  }
+
+  addKey(teeMap['tee_color']);
+  addKey(teeMap['tee_name']);
+  addKey(teeMap['tee_key']);
+  final teeKey = teeMap['tee_key'];
+  if (teeKey is String && teeKey.contains('-')) {
+    addKey(teeKey.split('-').first);
+  }
+
+  return List<CourseHole>.generate(holeMaps.length, (index) {
+    final holeMap = holeMaps[index];
+    int? resolvedYardage;
+    final yardagesRaw = holeMap['yardages'];
+    if (yardagesRaw is Map) {
+      final normalized = <String, int>{};
+      for (final entry in yardagesRaw.entries) {
+        final value = entry.value;
+        if (value is num) {
+          normalized[entry.key.toString().trim().toLowerCase()] = value.toInt();
+        }
+      }
+      for (final key in candidateKeys) {
+        if (normalized.containsKey(key)) {
+          resolvedYardage = normalized[key];
+          break;
+        }
+      }
+    }
+
+    return CourseHole.fromJson(
+      holeMap,
+      fallbackNumber: index + 1,
+      yardageOverride: resolvedYardage,
+    );
+  });
 }
 
 String _formatCourseDisplayName(String clubName, String courseName) {

@@ -9,7 +9,6 @@ import 'package:http/http.dart' as http;
 import '../models/course.dart';
 
 enum CourseApiErrorType {
-  missingApiKey,
   unauthorized,
   rateLimited,
   notFound,
@@ -30,7 +29,7 @@ class CourseApiException implements Exception {
 }
 
 class CourseApiService {
-  static const String defaultBaseUrl = 'https://api.golfcourseapi.com';
+  static const String defaultBaseUrl = 'https://api.opengolfapi.org';
 
   final http.Client _client;
   final String? _injectedApiKey;
@@ -48,26 +47,23 @@ class CourseApiService {
            ? baseUrl.substring(0, baseUrl.length - 1)
            : baseUrl;
 
-  String _resolveApiKey() {
+  String? _resolveApiKey() {
     final envKey = dotenv.isInitialized
         ? dotenv.env['Scratch_Course_API_Key']
         : null;
     final key = (_injectedApiKey ?? envKey ?? '').trim();
-    if (key.isEmpty) {
-      throw const CourseApiException(
-        'Course API key is missing. Add Scratch_Course_API_Key to your .env file or use Custom Course.',
-        type: CourseApiErrorType.missingApiKey,
-      );
-    }
-    return key;
+    return key.isEmpty ? null : key;
   }
 
   Map<String, String> _buildHeaders() {
-    final apiKey = _resolveApiKey();
-    return {
-      HttpHeaders.authorizationHeader: 'Key $apiKey',
+    final headers = <String, String>{
       HttpHeaders.acceptHeader: 'application/json',
     };
+    final apiKey = _resolveApiKey();
+    if (apiKey != null) {
+      headers[HttpHeaders.authorizationHeader] = 'Bearer $apiKey';
+    }
+    return headers;
   }
 
   Future<Map<String, dynamic>> _getJson(Uri uri) async {
@@ -83,19 +79,19 @@ class CourseApiService {
       );
     } on SocketException {
       throw const CourseApiException(
-        'Unable to reach GolfCourseAPI. Check your internet connection or use Custom Course.',
+        'Unable to reach OpenGolfAPI. Check your internet connection or use Custom Course.',
         type: CourseApiErrorType.network,
       );
     } on http.ClientException {
       throw const CourseApiException(
-        'Network error while contacting GolfCourseAPI. Check your connection or use Custom Course.',
+        'Network error while contacting OpenGolfAPI. Check your connection or use Custom Course.',
         type: CourseApiErrorType.network,
       );
     }
 
     if (response.statusCode == 401 || response.statusCode == 403) {
       throw CourseApiException(
-        'GolfCourseAPI rejected the API key. Verify Scratch_Course_API_Key in .env.',
+        'OpenGolfAPI rejected the API key. Verify Scratch_Course_API_Key in .env.',
         type: CourseApiErrorType.unauthorized,
         statusCode: response.statusCode,
       );
@@ -109,14 +105,14 @@ class CourseApiService {
     }
     if (response.statusCode == 429) {
       throw const CourseApiException(
-        'Daily course search limit reached. Try again later or enter a custom course.',
+        'Course search rate limit reached. Try again later or enter a custom course.',
         type: CourseApiErrorType.rateLimited,
         statusCode: 429,
       );
     }
     if (response.statusCode != 200) {
       throw CourseApiException(
-        'GolfCourseAPI error (HTTP ${response.statusCode}). Please try again later.',
+        'OpenGolfAPI error (HTTP ${response.statusCode}). Please try again later.',
         type: CourseApiErrorType.server,
         statusCode: response.statusCode,
       );
@@ -130,20 +126,20 @@ class CourseApiService {
       return decoded;
     } on FormatException {
       throw const CourseApiException(
-        'Received an unexpected response from GolfCourseAPI.',
+        'Received an unexpected response from OpenGolfAPI.',
         type: CourseApiErrorType.invalidResponse,
       );
     }
   }
 
-  /// Searches GolfCourseAPI for courses matching [query].
+  /// Searches OpenGolfAPI for courses matching [query].
   Future<List<CourseSummary>> searchCourses(String query) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
 
     final uri = Uri.parse(
-      '$_baseUrl/v1/search',
-    ).replace(queryParameters: {'search_query': trimmed});
+      '$_baseUrl/api/v1/courses/search',
+    ).replace(queryParameters: {'q': trimmed});
 
     final decoded = await _getJson(uri);
     final rawCourses = decoded['courses'];
@@ -159,10 +155,8 @@ class CourseApiService {
         .toList();
   }
 
-  /// Fetches full tee box and hole-by-hole par/yardage data for a course [id].
-  ///
-  /// Accepts either a GolfCourseAPI v1.4+ alphanumeric string ID (e.g.
-  /// `'7k2m9qb4'`) or a legacy numeric `int` ID.
+  /// Fetches full course detail including tees and hole-by-hole pars/yardages
+  /// from OpenGolfAPI (`GET /api/v1/courses/{id}`).
   Future<Course> getCourseById(Object id) async {
     final courseId = id.toString().trim();
     if (courseId.isEmpty) {
@@ -173,7 +167,7 @@ class CourseApiService {
     }
 
     final uri = Uri.parse(
-      '$_baseUrl/v1/courses/${Uri.encodeComponent(courseId)}',
+      '$_baseUrl/api/v1/courses/${Uri.encodeComponent(courseId)}',
     );
     final decoded = await _getJson(uri);
     final rawCourse = decoded['course'] is Map
@@ -184,7 +178,7 @@ class CourseApiService {
       return Course.fromJson(rawCourse);
     } on TypeError {
       throw const CourseApiException(
-        'Received incomplete course details from GolfCourseAPI.',
+        'Received incomplete course details from OpenGolfAPI.',
         type: CourseApiErrorType.invalidResponse,
       );
     }

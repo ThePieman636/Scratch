@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/shot.dart';
 import '../providers/round_provider.dart';
+import '../services/location_service.dart';
 import 'summary_screen.dart';
 
 class ScorecardScreen extends ConsumerStatefulWidget {
@@ -12,13 +14,149 @@ class ScorecardScreen extends ConsumerStatefulWidget {
 
 class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
   int currentHole = 0; // Which hole we're looking at. Stays in local UI State
+  bool _isCapturingGps = false;
+  String? _locationError;
+  String? _lastShotMessage;
+
+  Future<void> _handleStartShot(int holeNumber) async {
+    if (_isCapturingGps) return;
+
+    final selectedClub = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheetContext) {
+        final colorScheme = Theme.of(sheetContext).colorScheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Select Club',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: standardGolfClubs
+                      .map(
+                        (club) => ActionChip(
+                          label: Text(club),
+                          onPressed: () => Navigator.of(sheetContext).pop(club),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+
+    if (selectedClub == null || !mounted) return;
+
+    setState(() {
+      _isCapturingGps = true;
+      _locationError = null;
+      _lastShotMessage = null;
+    });
+
+    try {
+      final position = await ref
+          .read(locationServiceProvider)
+          .getCurrentPosition();
+      if (!mounted) return;
+      ref
+          .read(pendingShotProvider.notifier)
+          .start(
+            PendingShot(
+              holeNumber: holeNumber,
+              club: selectedClub,
+              startLat: position.latitude,
+              startLng: position.longitude,
+            ),
+          );
+    } on LocationException catch (error) {
+      if (!mounted) return;
+      setState(() => _locationError = error.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _locationError =
+            'Unable to capture GPS location. Please try again.',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isCapturingGps = false);
+      }
+    }
+  }
+
+  Future<void> _handleEndShot(PendingShot pending) async {
+    if (_isCapturingGps) return;
+
+    setState(() {
+      _isCapturingGps = true;
+      _locationError = null;
+    });
+
+    try {
+      final locationService = ref.read(locationServiceProvider);
+      final endPosition = await locationService.getCurrentPosition();
+      final distanceYards = locationService.distanceInYards(
+        startLat: pending.startLat,
+        startLng: pending.startLng,
+        endLat: endPosition.latitude,
+        endLng: endPosition.longitude,
+      );
+
+      if (!mounted) return;
+      ref
+          .read(roundProvider.notifier)
+          .addShot(
+            holeNumber: pending.holeNumber,
+            club: pending.club,
+            startLat: pending.startLat,
+            startLng: pending.startLng,
+            endLat: endPosition.latitude,
+            endLng: endPosition.longitude,
+            distanceYards: distanceYards,
+          );
+      ref.read(pendingShotProvider.notifier).clear();
+      setState(() {
+        _lastShotMessage = 'Logged ${pending.club} — $distanceYards yds';
+      });
+    } on LocationException catch (error) {
+      if (!mounted) return;
+      setState(() => _locationError = error.message);
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _locationError =
+            'Unable to capture ending GPS location. Please try again.',
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isCapturingGps = false);
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     // ref.watch rebuilds this widget any time roundProvider's state changes
     final round = ref.watch(roundProvider);
+    final pendingShot = ref.watch(pendingShotProvider);
     final holeIndex = currentHole.clamp(0, round.holes.length - 1);
     final hole = round.holes[holeIndex];
+    final holeShots = round.shotsForHole(hole.number);
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -88,7 +226,11 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                       iconSize: 32,
                       icon: const Icon(Icons.arrow_back_ios),
                       onPressed: holeIndex > 0
-                          ? () => setState(() => currentHole = holeIndex - 1)
+                          ? () => setState(() {
+                              currentHole = holeIndex - 1;
+                              _locationError = null;
+                              _lastShotMessage = null;
+                            })
                           : null,
                     ),
                     Text(
@@ -102,7 +244,11 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                       iconSize: 32,
                       icon: const Icon(Icons.arrow_forward_ios),
                       onPressed: holeIndex < round.holes.length - 1
-                          ? () => setState(() => currentHole = holeIndex + 1)
+                          ? () => setState(() {
+                              currentHole = holeIndex + 1;
+                              _locationError = null;
+                              _lastShotMessage = null;
+                            })
                           : null,
                     ),
                   ],
@@ -159,7 +305,14 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 32),
+                const SizedBox(height: 24),
+                _buildTrackShotSection(
+                  colorScheme: colorScheme,
+                  holeNumber: hole.number,
+                  pendingShot: pendingShot,
+                  holeShots: holeShots,
+                ),
+                const SizedBox(height: 24),
                 SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
@@ -187,6 +340,165 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildTrackShotSection({
+    required ColorScheme colorScheme,
+    required int holeNumber,
+    required PendingShot? pendingShot,
+    required List<Shot> holeShots,
+  }) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colorScheme.outline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.my_location, size: 18, color: colorScheme.primary),
+              const SizedBox(width: 8),
+              Text(
+                'Track Shot',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              const Spacer(),
+              if (holeShots.isNotEmpty)
+                Text(
+                  '${holeShots.length} logged',
+                  style: TextStyle(fontSize: 13, color: colorScheme.secondary),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (pendingShot == null)
+            OutlinedButton.icon(
+              onPressed: _isCapturingGps
+                  ? null
+                  : () => _handleStartShot(holeNumber),
+              icon: _isCapturingGps
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.play_arrow),
+              label: const Text('Start Shot'),
+            )
+          else ...[
+            Text(
+              pendingShot.holeNumber == holeNumber
+                  ? 'Tracking ${pendingShot.club} — tap End Shot at your ball'
+                  : 'Tracking ${pendingShot.club} on Hole ${pendingShot.holeNumber}',
+              style: TextStyle(fontSize: 13, color: colorScheme.secondary),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: ElevatedButton.icon(
+                    onPressed: _isCapturingGps
+                        ? null
+                        : () => _handleEndShot(pendingShot),
+                    icon: _isCapturingGps
+                        ? SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: colorScheme.onPrimary,
+                            ),
+                          )
+                        : const Icon(Icons.flag),
+                    label: const Text('End Shot'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: colorScheme.primary,
+                      foregroundColor: colorScheme.onPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: _isCapturingGps
+                      ? null
+                      : () => ref.read(pendingShotProvider.notifier).clear(),
+                  child: const Text('Cancel'),
+                ),
+              ],
+            ),
+          ],
+          if (_lastShotMessage != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _lastShotMessage!,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+                color: colorScheme.primary,
+              ),
+            ),
+          ],
+          if (_locationError != null) ...[
+            const SizedBox(height: 8),
+            Text(
+              _locationError!,
+              style: TextStyle(fontSize: 13, color: colorScheme.error),
+            ),
+          ],
+          if (holeShots.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Divider(height: 1, color: colorScheme.outline),
+            const SizedBox(height: 8),
+            ...holeShots.map((shot) {
+              final clubLabel = shot.club ?? 'Shot';
+              final distanceLabel = shot.distanceYards != null
+                  ? '${shot.distanceYards} yds'
+                  : '—';
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '#${shot.shotNumber} $clubLabel — $distanceLabel',
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(
+                        Icons.delete_outline,
+                        size: 20,
+                        color: colorScheme.secondary,
+                      ),
+                      tooltip: 'Delete shot',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => ref
+                          .read(roundProvider.notifier)
+                          .deleteShot(
+                            holeNumber: shot.holeNumber,
+                            shotNumber: shot.shotNumber,
+                          ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+        ],
       ),
     );
   }
