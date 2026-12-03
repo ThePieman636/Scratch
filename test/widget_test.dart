@@ -1,18 +1,29 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+import 'package:scratch/data/hole_pin_repository.dart';
 import 'package:scratch/data/round_repository.dart';
 import 'package:scratch/data/user_club_repository.dart';
 import 'package:scratch/main.dart';
+import 'package:scratch/models/course_hole_pin.dart';
 import 'package:scratch/models/hole.dart';
 import 'package:scratch/models/round.dart';
 import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_service.dart';
+import 'package:scratch/widgets/hole_map_view.dart';
+
+class _OfflineTileProvider extends TileProvider {
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) {
+    return MemoryImage(TileProvider.transparentImage);
+  }
+}
 
 class _FakeLocationService extends LocationService {
   final List<GpsCoordinate> positions;
@@ -27,6 +38,17 @@ class _FakeLocationService extends LocationService {
     final coord = positions[_index % positions.length];
     _index++;
     return coord;
+  }
+
+  @override
+  Stream<GpsCoordinate> watchPosition() {
+    if (errorToThrow != null) {
+      return Stream<GpsCoordinate>.error(errorToThrow!);
+    }
+    if (positions.isEmpty) {
+      return const Stream<GpsCoordinate>.empty();
+    }
+    return Stream<GpsCoordinate>.value(positions.first);
   }
 }
 
@@ -582,6 +604,171 @@ void main() {
       await tester.tap(find.text('Driver (265 yds)'));
       await tester.pumpAndSettle();
       expect(find.text('End Shot'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'ScorecardScreen toggles to satellite Map view with live distance HUD, pin placement, and Track Shot without live tile requests',
+    (WidgetTester tester) async {
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'pin-h1',
+            courseKey: 'map test links',
+            holeNumber: 1,
+            teeLat: 36.5680,
+            teeLng: -121.9490,
+            greenLat: 36.5700,
+            greenLng: -121.9490,
+          ),
+        ],
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5690, longitude: -121.9490),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Start a custom round.
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Map Test Links');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      // Starts on Scorecard view with Scorecard / Map toggle visible.
+      expect(find.text('Scorecard'), findsOneWidget);
+      expect(find.text('Map'), findsOneWidget);
+      expect(find.byType(FlutterMap), findsNothing);
+
+      // Flip to Map view.
+      await tester.tap(find.text('Map'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.byType(HoleMapView), findsOneWidget);
+
+      // Verify Esri World Imagery URL template is configured.
+      final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
+      expect(tileLayer.urlTemplate, esriWorldImageryUrlTemplate);
+
+      // Verify saved pins, live player marker, live distance HUD, and Track Shot button render.
+      expect(find.byKey(const ValueKey('hole-map-tee-marker')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-player-marker')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-distance-hud')),
+        findsOneWidget,
+      );
+      expect(find.text('TO GREEN'), findsOneWidget);
+      expect(find.text('Start Shot'), findsOneWidget);
+
+      // Enter Set Green mode, verify prompt banner, tap map to update Green pin.
+      await tester.tap(find.text('Set Green'));
+      await tester.pumpAndSettle();
+      expect(
+        find.text('Tap anywhere on the map to place Green pin'),
+        findsOneWidget,
+      );
+
+      await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
+      // Advance past flutter_map's double-tap disambiguation timeout so onTap fires.
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      // Banner closes after saving, and pin repository holds updated coordinates.
+      expect(
+        find.text('Tap anywhere on the map to place Green pin'),
+        findsNothing,
+      );
+      final savedPins = await pinRepo.fetchPinsForCourse('map test links');
+      expect(savedPins[1]?.hasGreen, isTrue);
+      expect(savedPins[1]?.hasTee, isTrue);
+
+      // Flip back to Scorecard view cleanly.
+      await tester.tap(find.text('Scorecard'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FlutterMap), findsNothing);
+      expect(find.text('Finish Round'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HoleMapView handles denied GPS permissions gracefully without crashing',
+    (WidgetTester tester) async {
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'pin-h1',
+            courseKey: 'offline links',
+            holeNumber: 1,
+            teeLat: 36.5680,
+            teeLng: -121.9490,
+            greenLat: 36.5700,
+            greenLng: -121.9490,
+          ),
+        ],
+      );
+      final deniedLocation = _FakeLocationService(
+        errorToThrow: const LocationException(
+          'Location permission denied.',
+          type: LocationErrorType.permissionDenied,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(deniedLocation),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'offline links',
+                holeNumber: 1,
+                holePar: 4,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.text('Location permission denied.'), findsOneWidget);
+      expect(find.text('TEE → GREEN'), findsOneWidget);
     },
   );
 }

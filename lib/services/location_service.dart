@@ -30,10 +30,17 @@ class LocationException implements Exception {
 class LocationService {
   const LocationService();
 
-  /// Checks location services and requests permission if needed, then returns
-  /// the device's current high-accuracy GPS coordinates.
-  Future<GpsCoordinate> getCurrentPosition() async {
-    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+  Future<void> _ensureLocationPermission() async {
+    bool serviceEnabled;
+    try {
+      serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    } catch (_) {
+      throw const LocationException(
+        'Location services are unavailable on this device.',
+        type: LocationErrorType.unavailable,
+      );
+    }
+
     if (!serviceEnabled) {
       throw const LocationException(
         'Location services are turned off. Enable GPS in your device settings to track shots.',
@@ -41,23 +48,38 @@ class LocationService {
       );
     }
 
-    var permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
+    LocationPermission permission;
+    try {
+      permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
-        throw const LocationException(
-          'Location permission denied. Allow location access to measure GPS shot distances.',
-          type: LocationErrorType.permissionDenied,
-        );
+        permission = await Geolocator.requestPermission();
       }
+    } catch (_) {
+      throw const LocationException(
+        'Location permission could not be requested on this browser or device.',
+        type: LocationErrorType.unavailable,
+      );
+    }
+
+    if (permission == LocationPermission.denied) {
+      throw const LocationException(
+        'Location permission denied. Allow location access to measure GPS distances.',
+        type: LocationErrorType.permissionDenied,
+      );
     }
 
     if (permission == LocationPermission.deniedForever) {
       throw const LocationException(
-        'Location permission is permanently denied. Enable it in app settings to track shots.',
+        'Location permission is permanently denied. Enable it in app settings to use GPS.',
         type: LocationErrorType.permissionDeniedForever,
       );
     }
+  }
+
+  /// Checks location services and requests permission if needed, then returns
+  /// the device's current high-accuracy GPS coordinates.
+  Future<GpsCoordinate> getCurrentPosition() async {
+    await _ensureLocationPermission();
 
     try {
       final position = await Geolocator.getCurrentPosition(
@@ -72,6 +94,36 @@ class LocationService {
     } catch (_) {
       throw const LocationException(
         'Could not read your GPS location. Please try again.',
+        type: LocationErrorType.unavailable,
+      );
+    }
+  }
+
+  /// Streams live high-accuracy GPS coordinates via [Geolocator.getPositionStream].
+  ///
+  /// Throws a [LocationException] on the stream if location services are
+  /// disabled, permissions are denied, or web/platform geolocation fails.
+  Stream<GpsCoordinate> watchPosition() async* {
+    await _ensureLocationPermission();
+
+    try {
+      final stream = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          distanceFilter: 2,
+        ),
+      );
+      await for (final position in stream) {
+        yield GpsCoordinate(
+          latitude: position.latitude,
+          longitude: position.longitude,
+        );
+      }
+    } on LocationException {
+      rethrow;
+    } catch (_) {
+      throw const LocationException(
+        'Live GPS updates are unavailable right now.',
         type: LocationErrorType.unavailable,
       );
     }
