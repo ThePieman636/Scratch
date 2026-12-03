@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:scratch/models/hole.dart';
 import 'package:scratch/models/round.dart';
 import 'package:scratch/providers/round_provider.dart';
 
@@ -91,6 +92,29 @@ void main() {
       expect(eighteenHoleRound.length, RoundLength.eighteen);
       expect(eighteenHoleRound.holes.length, 18);
       expect(eighteenHoleRound.totalScore, 0);
+    });
+
+    test('startNewRound uses provided course holes with yardages', () {
+      final notifier = container.read(roundProvider.notifier);
+      const customHoles = [
+        Hole(number: 1, par: 5, yardage: 540, fairwayHit: false),
+        Hole(number: 2, par: 3, yardage: 192, fairwayHit: null),
+      ];
+
+      notifier.startNewRound(
+        courseName: 'Pinehurst No. 2',
+        length: RoundLength.nine,
+        holes: customHoles,
+      );
+
+      final round = container.read(roundProvider);
+      expect(round.courseName, 'Pinehurst No. 2');
+      expect(round.holes.length, 2);
+      expect(round.holes[0].par, 5);
+      expect(round.holes[0].yardage, 540);
+      expect(round.holes[1].par, 3);
+      expect(round.holes[1].yardage, 192);
+      expect(round.holes[1].fairwayHit, isNull);
     });
   });
 }

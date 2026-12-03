@@ -3,6 +3,7 @@
 class Hole {
   final int number; // final: sets it and never changes
   final int par;
+  final int? yardage;
   final int score;
   final int putts;
   final bool? fairwayHit;
@@ -11,6 +12,7 @@ class Hole {
   const Hole({
     required this.number,
     required this.par,
+    this.yardage,
     this.score = 0,
     this.putts = 0,
     this.fairwayHit,
@@ -18,6 +20,7 @@ class Hole {
   });
 
   Hole copyWith({
+    int? yardage,
     int? score,
     int? putts,
     bool? fairwayHit,
@@ -26,6 +29,7 @@ class Hole {
     return Hole(
       number: number,
       par: par,
+      yardage: yardage ?? this.yardage,
       score: score ?? this.score,
       putts: putts ?? this.putts,
       fairwayHit: fairwayHit ?? this.fairwayHit,
@@ -37,6 +41,7 @@ class Hole {
     return {
       'number': number,
       'par': par,
+      'yardage': yardage,
       'score': score,
       'putts': putts,
       'fairwayHit': fairwayHit,
@@ -48,6 +53,7 @@ class Hole {
     return Hole(
       number: json['number'] as int,
       par: json['par'] as int,
+      yardage: json['yardage'] as int?,
       score: (json['score'] as int?) ?? 0,
       putts: (json['putts'] as int?) ?? 0,
       fairwayHit: json['fairwayHit'] as bool?,

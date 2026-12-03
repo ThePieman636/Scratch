@@ -45,7 +45,9 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Par ${hole.par}',
+                  hole.yardage != null
+                      ? 'Par ${hole.par} • ${hole.yardage} yds'
+                      : 'Par ${hole.par}',
                   style: TextStyle(fontSize: 20, color: colorScheme.secondary),
                 ),
                 const SizedBox(height: 32),
