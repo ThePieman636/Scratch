@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/sample_round.dart';
 import '../models/hole.dart';
 import '../models/round.dart';
+import '../models/shot.dart';
 
 /*  A Notifier holds one piece of state (a Round) and exposes
     methods that are the ONLY way to change it - The UI never edits state
@@ -51,11 +52,66 @@ class RoundNotifier extends Notifier<Round> {
     state = state.copyWith(holes: updatedHoles);
   }
 
+  void addShot({
+    required int holeNumber,
+    required String club,
+    required double startLat,
+    required double startLng,
+    required double endLat,
+    required double endLng,
+    required int distanceYards,
+  }) {
+    final existingForHole = state.shotsForHole(holeNumber);
+    final nextShotNumber = existingForHole.length + 1;
+    final newShot = Shot(
+      roundId: state.id,
+      holeNumber: holeNumber,
+      shotNumber: nextShotNumber,
+      club: club,
+      startLat: startLat,
+      startLng: startLng,
+      endLat: endLat,
+      endLng: endLng,
+      distanceYards: max(0, distanceYards),
+    );
+    state = state.copyWith(
+      shots: List<Shot>.unmodifiable([...state.shots, newShot]),
+    );
+  }
+
+  void deleteShot({required int holeNumber, required int shotNumber}) {
+    final otherHoleShots = state.shots
+        .where((shot) => shot.holeNumber != holeNumber)
+        .toList();
+    final remainingHoleShots = state.shots
+        .where(
+          (shot) =>
+              shot.holeNumber == holeNumber && shot.shotNumber != shotNumber,
+        )
+        .toList();
+
+    final renumbered = List<Shot>.generate(
+      remainingHoleShots.length,
+      (index) => remainingHoleShots[index].copyWith(shotNumber: index + 1),
+    );
+
+    final updated = [...otherHoleShots, ...renumbered]
+      ..sort((a, b) {
+        final holeCompare = a.holeNumber.compareTo(b.holeNumber);
+        return holeCompare != 0
+            ? holeCompare
+            : a.shotNumber.compareTo(b.shotNumber);
+      });
+
+    state = state.copyWith(shots: List<Shot>.unmodifiable(updated));
+  }
+
   void startNewRound({
     required String courseName,
     required RoundLength length,
     List<Hole>? holes,
   }) {
+    ref.read(pendingShotProvider.notifier).clear();
     state = Round(
       courseName: courseName,
       datePlayed: DateTime.now(),
@@ -63,9 +119,27 @@ class RoundNotifier extends Notifier<Round> {
       holes: (holes != null && holes.isNotEmpty)
           ? List<Hole>.unmodifiable(holes)
           : buildDefaultHoles(length),
+      shots: const [],
     );
+  }
+}
+
+class PendingShotNotifier extends Notifier<PendingShot?> {
+  @override
+  PendingShot? build() => null;
+
+  void start(PendingShot shot) {
+    state = shot;
+  }
+
+  void clear() {
+    state = null;
   }
 }
 
 // This is what widgets will actually read from
 final roundProvider = NotifierProvider<RoundNotifier, Round>(RoundNotifier.new);
+
+final pendingShotProvider = NotifierProvider<PendingShotNotifier, PendingShot?>(
+  PendingShotNotifier.new,
+);

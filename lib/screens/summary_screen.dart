@@ -167,6 +167,34 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen> {
                           color: colorScheme.onSurface,
                         ),
                       ),
+                      if (displayRound.shots.isNotEmpty) ...[
+                        const SizedBox(height: 20),
+                        Text(
+                          'Shots Tracked (${displayRound.shots.length})',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ...displayRound.shots.map((shot) {
+                          final clubLabel = shot.club ?? 'Shot';
+                          final distanceLabel = shot.distanceYards != null
+                              ? '${shot.distanceYards} yds'
+                              : '—';
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              'Hole ${shot.holeNumber} • #${shot.shotNumber} $clubLabel — $distanceLabel',
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: colorScheme.onSurface,
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
                     ],
                   ),
                 ),

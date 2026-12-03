@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/hole.dart';
 import '../models/round.dart';
+import '../models/shot.dart';
 
 abstract class RoundRepository {
   Future<List<Round>> fetchRounds();
@@ -9,7 +10,27 @@ abstract class RoundRepository {
   Future<void> deleteRound(String id);
 }
 
-/// Maps a Supabase `rounds` row (with embedded `hole_scores`) to a [Round].
+/// Maps a Supabase `shots` row to a [Shot].
+Shot shotFromSupabaseRow(Map<String, dynamic> row) {
+  final createdAtRaw = row['created_at'] as String?;
+  return Shot(
+    id: row['id'] as String?,
+    roundId: row['round_id'] as String?,
+    holeNumber: (row['hole_number'] as num).toInt(),
+    shotNumber: (row['shot_number'] as num).toInt(),
+    club: row['club'] as String?,
+    startLat: (row['start_lat'] as num?)?.toDouble(),
+    startLng: (row['start_lng'] as num?)?.toDouble(),
+    endLat: (row['end_lat'] as num?)?.toDouble(),
+    endLng: (row['end_lng'] as num?)?.toDouble(),
+    distanceYards: (row['distance_yards'] as num?)?.toInt(),
+    createdAt: createdAtRaw != null
+        ? DateTime.parse(createdAtRaw)
+        : DateTime.now(),
+  );
+}
+
+/// Maps a Supabase `rounds` row (with embedded `hole_scores` and `shots`) to a [Round].
 Round roundFromSupabaseRow(Map<String, dynamic> row) {
   final rawHoles =
       (row['hole_scores'] as List<dynamic>? ?? const <dynamic>[])
@@ -33,12 +54,27 @@ Round roundFromSupabaseRow(Map<String, dynamic> row) {
       )
       .toList();
 
+  final rawShots =
+      (row['shots'] as List<dynamic>? ?? const <dynamic>[])
+          .map((item) => Map<String, dynamic>.from(item as Map))
+          .toList()
+        ..sort((a, b) {
+          final holeCompare = (a['hole_number'] as int).compareTo(
+            b['hole_number'] as int,
+          );
+          if (holeCompare != 0) return holeCompare;
+          return (a['shot_number'] as int).compareTo(b['shot_number'] as int);
+        });
+
+  final shots = rawShots.map(shotFromSupabaseRow).toList();
+
   return Round(
     id: row['id'] as String?,
     courseName: row['course_name'] as String,
     datePlayed: DateTime.parse(row['date_played'] as String),
     length: RoundLength.values.byName(row['length'] as String),
     holes: holes,
+    shots: shots,
   );
 }
 
@@ -74,6 +110,28 @@ Map<String, dynamic> holeToSupabaseInsert(
   };
 }
 
+/// Converts a [Shot] to a payload suitable for inserting into `public.shots`.
+Map<String, dynamic> shotToSupabaseInsert(
+  Shot shot, {
+  required String roundId,
+  required String userId,
+}) {
+  return {
+    if (shot.id != null) 'id': shot.id,
+    'round_id': roundId,
+    'user_id': userId,
+    'hole_number': shot.holeNumber,
+    'shot_number': shot.shotNumber,
+    'club': shot.club,
+    'start_lat': shot.startLat,
+    'start_lng': shot.startLng,
+    'end_lat': shot.endLat,
+    'end_lng': shot.endLng,
+    'distance_yards': shot.distanceYards,
+    'created_at': shot.createdAt.toUtc().toIso8601String(),
+  };
+}
+
 class SupabaseRoundRepository implements RoundRepository {
   final SupabaseClient? _injectedClient;
 
@@ -88,7 +146,9 @@ class SupabaseRoundRepository implements RoundRepository {
 
     final rows = await _client
         .from('rounds')
-        .select('id, course_name, length, date_played, hole_scores(*)')
+        .select(
+          'id, course_name, length, date_played, hole_scores(*), shots(*)',
+        )
         .eq('user_id', userId)
         .order('date_played', ascending: false);
 
@@ -114,8 +174,8 @@ class SupabaseRoundRepository implements RoundRepository {
 
     final roundId = insertedRound['id'] as String;
 
-    if (round.holes.isNotEmpty) {
-      try {
+    try {
+      if (round.holes.isNotEmpty) {
         await _client
             .from('hole_scores')
             .insert(
@@ -129,14 +189,35 @@ class SupabaseRoundRepository implements RoundRepository {
                   )
                   .toList(),
             );
-      } catch (_) {
-        // Avoid leaving an orphaned round without hole scores if batch insert fails.
-        await _client.from('rounds').delete().eq('id', roundId);
-        rethrow;
       }
+
+      if (round.shots.isNotEmpty) {
+        await _client
+            .from('shots')
+            .insert(
+              round.shots
+                  .map(
+                    (shot) => shotToSupabaseInsert(
+                      shot,
+                      roundId: roundId,
+                      userId: userId,
+                    ),
+                  )
+                  .toList(),
+            );
+      }
+    } catch (_) {
+      // Avoid leaving an orphaned round without child rows if a batch insert fails.
+      await _client.from('rounds').delete().eq('id', roundId);
+      rethrow;
     }
 
-    return round.copyWith(id: roundId);
+    return round.copyWith(
+      id: roundId,
+      shots: round.shots
+          .map((shot) => shot.copyWith(roundId: roundId))
+          .toList(),
+    );
   }
 
   @override
