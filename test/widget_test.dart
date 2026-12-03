@@ -8,6 +8,8 @@ import 'package:http/testing.dart';
 
 import 'package:scratch/data/round_repository.dart';
 import 'package:scratch/main.dart';
+import 'package:scratch/models/hole.dart';
+import 'package:scratch/models/round.dart';
 import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_service.dart';
 
@@ -353,4 +355,103 @@ void main() {
     );
     expect(find.text('Start Shot'), findsOneWidget);
   });
+
+  testWidgets(
+    'MainShell opens on center Home tab, switches between Rounds/Home/My Bag, and hides NavigationBar during active round',
+    (WidgetTester tester) async {
+      final seededRepo = InMemoryRoundRepository(
+        initialRounds: [
+          Round(
+            id: 'r-old',
+            courseName: 'Old Course',
+            datePlayed: DateTime.utc(2026, 8, 1),
+            length: RoundLength.nine,
+            holes: const [Hole(number: 1, par: 4, score: 4)],
+          ),
+          Round(
+            id: 'r-latest',
+            courseName: 'Latest Links',
+            datePlayed: DateTime.utc(2026, 9, 10),
+            length: RoundLength.eighteen,
+            holes: const [Hole(number: 1, par: 4, score: 3)],
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [roundRepositoryProvider.overrideWithValue(seededRepo)],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Opens on center Home tab (index 1).
+      final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
+      expect(navBar.selectedIndex, 1);
+      expect(find.text('Ready to tee off?'), findsOneWidget);
+      expect(find.text('Start New Round'), findsOneWidget);
+      expect(find.text('Most Recent Round'), findsOneWidget);
+      // Shows only the most recent round preview on Home.
+      expect(find.text('Latest Links'), findsOneWidget);
+      expect(find.text('Old Course'), findsNothing);
+
+      // Switch to Tab 0 (Rounds): shows full Past Rounds history list.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Rounds'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        0,
+      );
+      expect(find.text('Past Rounds'), findsOneWidget);
+      expect(find.text('Latest Links'), findsOneWidget);
+      expect(find.text('Old Course'), findsOneWidget);
+
+      // Switch to Tab 2 (My Bag): shows Coming Soon placeholder.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('My Bag'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        2,
+      );
+      expect(find.text('My Bag — Coming Soon'), findsOneWidget);
+
+      // Switch back to Tab 1 (Home).
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Home'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
+        1,
+      );
+      expect(find.text('Ready to tee off?'), findsOneWidget);
+
+      // Starting a new round pushes on top of MainShell, hiding NavigationBar.
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      expect(find.byType(NavigationBar), findsNothing);
+
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Active Links');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+      expect(find.text('Active Links'), findsOneWidget);
+      expect(find.byType(NavigationBar), findsNothing);
+    },
+  );
 }
