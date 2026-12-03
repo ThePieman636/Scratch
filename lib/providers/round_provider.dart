@@ -4,6 +4,7 @@ import 'dart:math';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../data/sample_round.dart';
+import '../models/hole.dart';
 import '../models/round.dart';
 
 /*  A Notifier holds one piece of state (a Round) and exposes
@@ -53,12 +54,15 @@ class RoundNotifier extends Notifier<Round> {
   void startNewRound({
     required String courseName,
     required RoundLength length,
+    List<Hole>? holes,
   }) {
     state = Round(
       courseName: courseName,
       datePlayed: DateTime.now(),
       length: length,
-      holes: buildDefaultHoles(length),
+      holes: (holes != null && holes.isNotEmpty)
+          ? List<Hole>.unmodifiable(holes)
+          : buildDefaultHoles(length),
     );
   }
 }
