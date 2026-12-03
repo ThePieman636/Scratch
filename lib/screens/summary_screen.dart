@@ -1,104 +1,197 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/round.dart';
+import '../providers/round_history_provider.dart';
 import '../providers/round_provider.dart';
 
 class SummaryScreen extends ConsumerWidget {
-  const SummaryScreen({super.key});
+  final Round? round;
+
+  const SummaryScreen({super.key, this.round});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final round = ref.watch(roundProvider);
+    final isReadOnly = round != null;
+    final Round displayRound = round ?? ref.watch(roundProvider);
+    final colorScheme = Theme.of(context).colorScheme;
+    final fairwayEligibleHoles = displayRound.holes
+        .where((h) => h.par != 3)
+        .length;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Round Summary')),
-      body: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            SingleChildScrollView(
-              scrollDirection:
-                  Axis.horizontal, // 18 holes won't fit one screen width
-              child: Table(
-                border: TableBorder.all(
-                  color: Theme.of(context).colorScheme.outline,
+      appBar: AppBar(
+        title: const Text('Round Summary'),
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        foregroundColor: colorScheme.onSurface,
+        elevation: 0,
+      ),
+      body: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        displayRound.courseName,
+                        style: TextStyle(
+                          fontSize: 22,
+                          fontWeight: FontWeight.bold,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        _formatDate(displayRound.datePlayed),
+                        style: TextStyle(
+                          fontSize: 14,
+                          color: colorScheme.secondary,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      SingleChildScrollView(
+                        scrollDirection: Axis
+                            .horizontal, // 18 holes won't fit one screen width
+                        child: Table(
+                          border: TableBorder.all(color: colorScheme.outline),
+                          defaultColumnWidth: const FixedColumnWidth(48),
+                          children: [
+                            _buildRow(
+                              context,
+                              'Hole',
+                              displayRound.holes
+                                  .map((h) => '${h.number}')
+                                  .toList(),
+                              isHeader: true,
+                            ),
+                            _buildRow(
+                              context,
+                              'Par',
+                              displayRound.holes
+                                  .map((h) => '${h.par}')
+                                  .toList(),
+                            ),
+                            _buildRow(
+                              context,
+                              'Score',
+                              displayRound.holes
+                                  .map((h) => '${h.score}')
+                                  .toList(),
+                            ),
+                            _buildBoolRow(
+                              context,
+                              'Fairway',
+                              displayRound.holes
+                                  .map((h) => h.par == 3 ? null : h.fairwayHit)
+                                  .toList(),
+                            ),
+                            _buildBoolRow(
+                              context,
+                              'GIR',
+                              displayRound.holes
+                                  .map((h) => h.greenInRegulation)
+                                  .toList(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Front 9: ${displayRound.frontNineTotal}',
+                        style: TextStyle(
+                          fontSize: 18,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      if (displayRound.holes.length > 9)
+                        Text(
+                          'Back 9: ${displayRound.backNineTotal}',
+                          style: TextStyle(
+                            fontSize: 18,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Total: ${displayRound.totalScore} (${_formatScoreToPar(displayRound.scoreToPar)})',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      Text(
+                        'Fairways Hit: ${displayRound.fairwaysHit}/$fairwayEligibleHoles',
+                        style: TextStyle(
+                          fontSize: 16,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      Text(
+                        'GIR: ${displayRound.greensInRegulation}/${displayRound.holes.length}',
+                        style: TextStyle(
+                          fontSize: 16,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                defaultColumnWidth: const FixedColumnWidth(48),
-                children: [
-                  _buildRow(
-                    context,
-                    'Hole',
-                    round.holes.map((h) => '${h.number}').toList(),
-                    isHeader: true,
+              ),
+              if (!isReadOnly) ...[
+                const SizedBox(height: 16),
+                ElevatedButton(
+                  onPressed: () {
+                    ref
+                        .read(roundHistoryProvider.notifier)
+                        .addRound(displayRound);
+                    Navigator.of(context).popUntil((route) => route.isFirst);
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colorScheme.primary,
+                    foregroundColor: colorScheme.onPrimary,
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    textStyle: const TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
-                  _buildRow(
-                    context,
-                    'Par',
-                    round.holes.map((h) => '${h.par}').toList(),
-                  ),
-                  _buildRow(
-                    context,
-                    'Score',
-                    round.holes.map((h) => '${h.score}').toList(),
-                  ),
-                  _buildBoolRow(
-                    context,
-                    'Fairway',
-                    round.holes
-                        .map((h) => h.par == 3 ? null : h.fairwayHit)
-                        .toList(),
-                  ),
-                  _buildBoolRow(
-                    context,
-                    'GIR',
-                    round.holes.map((h) => h.greenInRegulation).toList(),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Front 9: ${round.frontNineTotal}',
-              style: TextStyle(
-                fontSize: 18,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
-            Text(
-              'Back 9: ${round.backNineTotal}',
-              style: TextStyle(
-                fontSize: 18,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Total: ${round.totalScore}',
-              style: TextStyle(
-                fontSize: 24,
-                fontWeight: FontWeight.bold,
-                color: Theme.of(context).colorScheme.primary,
-              ),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              'Fairways Hit: ${round.holes.where((h) => h.par != 3 && h.fairwayHit).length}/${round.holes.where((h) => h.par != 3).length}',
-              style: TextStyle(
-                fontSize: 16,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
-            Text(
-              'GIR: ${round.holes.where((h) => h.greenInRegulation).length}/${round.holes.length}',
-              style: TextStyle(
-                fontSize: 16,
-                color: Theme.of(context).colorScheme.onSurface,
-              ),
-            ),
-          ],
+                  child: const Text('Save & Done'),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  String _formatDate(DateTime date) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[date.month - 1]} ${date.day}, ${date.year}';
+  }
+
+  String _formatScoreToPar(int scoreToPar) {
+    if (scoreToPar == 0) return 'E';
+    return scoreToPar > 0 ? '+$scoreToPar' : '$scoreToPar';
   }
 
   // One row = one label cell + one cell per hole. Building it as a function
