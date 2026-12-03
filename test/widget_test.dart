@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:scratch/data/round_repository.dart';
+import 'package:scratch/data/user_club_repository.dart';
 import 'package:scratch/main.dart';
 import 'package:scratch/models/hole.dart';
 import 'package:scratch/models/round.dart';
@@ -38,6 +39,9 @@ void main() {
           overrides: [
             roundRepositoryProvider.overrideWithValue(
               InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
             ),
           ],
           child: const MyApp(),
@@ -193,6 +197,9 @@ void main() {
             roundRepositoryProvider.overrideWithValue(
               InMemoryRoundRepository(),
             ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
             courseApiServiceProvider.overrideWithValue(
               CourseApiService(client: mockClient),
             ),
@@ -262,6 +269,9 @@ void main() {
             roundRepositoryProvider.overrideWithValue(
               InMemoryRoundRepository(),
             ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
             locationServiceProvider.overrideWithValue(fakeLocation),
           ],
           child: const MyApp(),
@@ -278,7 +288,7 @@ void main() {
       await tester.tap(find.text('Start Round'));
       await tester.pumpAndSettle();
 
-      // Tap Start Shot -> pick Driver -> tap End Shot.
+      // Tap Start Shot -> pick Driver from empty-bag fallback -> tap End Shot.
       await tester.ensureVisible(find.text('Start Shot'));
       await tester.tap(find.text('Start Shot'));
       await tester.pumpAndSettle();
@@ -326,6 +336,9 @@ void main() {
       ProviderScope(
         overrides: [
           roundRepositoryProvider.overrideWithValue(InMemoryRoundRepository()),
+          userClubRepositoryProvider.overrideWithValue(
+            InMemoryUserClubRepository(),
+          ),
           locationServiceProvider.overrideWithValue(deniedLocation),
         ],
         child: const MyApp(),
@@ -380,7 +393,12 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [roundRepositoryProvider.overrideWithValue(seededRepo)],
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(seededRepo),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+          ],
           child: const MyApp(),
         ),
       );
@@ -412,7 +430,7 @@ void main() {
       expect(find.text('Latest Links'), findsOneWidget);
       expect(find.text('Old Course'), findsOneWidget);
 
-      // Switch to Tab 2 (My Bag): shows Coming Soon placeholder.
+      // Switch to Tab 2 (My Bag): shows My Bag manager empty state.
       await tester.tap(
         find.descendant(
           of: find.byType(NavigationBar),
@@ -424,7 +442,8 @@ void main() {
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         2,
       );
-      expect(find.text('My Bag — Coming Soon'), findsOneWidget);
+      expect(find.text('Your bag is empty'), findsOneWidget);
+      expect(find.text('Add Clubs'), findsOneWidget);
 
       // Switch back to Tab 1 (Home).
       await tester.tap(
@@ -452,6 +471,117 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Active Links'), findsOneWidget);
       expect(find.byType(NavigationBar), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'MyBagScreen toggles presets, edits target yardage, adds custom club, and feeds ScorecardScreen shot picker',
+    (WidgetTester tester) async {
+      final clubRepo = InMemoryUserClubRepository();
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5685, longitude: -121.9490),
+          GpsCoordinate(latitude: 36.5705, longitude: -121.9490),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(clubRepo),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Switch to My Bag tab.
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('My Bag'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Your bag is empty'), findsOneWidget);
+
+      // Open Add Clubs sheet and toggle Driver + Putter presets.
+      await tester.tap(find.text('Add Clubs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilterChip, 'Driver'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilterChip, 'Putter'));
+      await tester.pumpAndSettle();
+
+      // Add a custom club with target yardage.
+      await tester.ensureVisible(find.text('Add Custom Club').last);
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Club Name'),
+        '56° Wedge',
+      );
+      await tester.enterText(
+        find.widgetWithText(TextFormField, 'Target yds (opt.)'),
+        '105',
+      );
+      await tester.tap(find.widgetWithText(ElevatedButton, 'Add Custom Club'));
+      await tester.pumpAndSettle();
+
+      // Close sheet and verify grouped clubs render on MyBagScreen.
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Woods'), findsOneWidget);
+      expect(find.text('Driver'), findsOneWidget);
+      expect(find.text('56° Wedge'), findsOneWidget);
+      expect(find.text('105 yds'), findsOneWidget);
+      // Both the 'Putter' section header and the 'Putter' club card render.
+      expect(find.text('Putter'), findsNWidgets(2));
+
+      // Edit Driver's target yardage to 265 yds.
+      await tester.tap(find.text('Driver'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), '265');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(find.text('265 yds'), findsOneWidget);
+
+      // Delete Putter and verify both the card and its empty section disappear.
+      await tester.tap(find.byTooltip('Delete club').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Putter'), findsNothing);
+
+      // Start a round and verify ScorecardScreen shot picker uses the custom bag!
+      await tester.tap(
+        find.descendant(
+          of: find.byType(NavigationBar),
+          matching: find.text('Home'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Bag Test Links');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.text('Start Shot'));
+      await tester.tap(find.text('Start Shot'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Select Club from Bag'), findsOneWidget);
+      expect(find.text('Driver (265 yds)'), findsOneWidget);
+      expect(find.text('56° Wedge (105 yds)'), findsOneWidget);
+
+      // Select Driver from the custom bag and log the shot.
+      await tester.tap(find.text('Driver (265 yds)'));
+      await tester.pumpAndSettle();
+      expect(find.text('End Shot'), findsOneWidget);
     },
   );
 }

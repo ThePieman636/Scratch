@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/shot.dart';
+import '../models/user_club.dart';
 import '../providers/round_provider.dart';
+import '../providers/user_clubs_provider.dart';
 import '../services/location_service.dart';
+import 'my_bag_screen.dart';
 import 'summary_screen.dart';
 
 class ScorecardScreen extends ConsumerStatefulWidget {
@@ -23,39 +26,83 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
 
     final selectedClub = await showModalBottomSheet<String>(
       context: context,
+      isScrollControlled: true,
       builder: (sheetContext) {
-        final colorScheme = Theme.of(sheetContext).colorScheme;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'Select Club',
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: colorScheme.onSurface,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: standardGolfClubs
-                      .map(
-                        (club) => ActionChip(
-                          label: Text(club),
-                          onPressed: () => Navigator.of(sheetContext).pop(club),
+        return Consumer(
+          builder: (context, sheetRef, _) {
+            final colorScheme = Theme.of(context).colorScheme;
+            final userClubs =
+                sheetRef.watch(userClubsProvider).value ?? const <UserClub>[];
+            final hasCustomBag = userClubs.isNotEmpty;
+
+            return SafeArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          hasCustomBag ? 'Select Club from Bag' : 'Select Club',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: colorScheme.onSurface,
+                          ),
                         ),
-                      )
-                      .toList(),
+                        const Spacer(),
+                        TextButton(
+                          onPressed: () => showAddClubsSheet(context),
+                          child: Text(hasCustomBag ? 'Edit Bag' : 'Add Clubs'),
+                        ),
+                      ],
+                    ),
+                    if (!hasCustomBag) ...[
+                      Text(
+                        'Your bag is empty — pick a default club below or add your own clubs anytime.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colorScheme.secondary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ] else
+                      const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: hasCustomBag
+                          ? userClubs
+                                .map(
+                                  (club) => ActionChip(
+                                    label: Text(
+                                      club.targetYardage != null
+                                          ? '${club.name} (${club.targetYardage} yds)'
+                                          : club.name,
+                                    ),
+                                    onPressed: () => Navigator.of(
+                                      sheetContext,
+                                    ).pop(club.name),
+                                  ),
+                                )
+                                .toList()
+                          : standardGolfClubs
+                                .map(
+                                  (club) => ActionChip(
+                                    label: Text(club),
+                                    onPressed: () =>
+                                        Navigator.of(sheetContext).pop(club),
+                                  ),
+                                )
+                                .toList(),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         );
       },
     );
