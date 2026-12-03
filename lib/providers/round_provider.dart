@@ -107,13 +107,19 @@ class RoundNotifier extends Notifier<Round> {
   }
 
   void startNewRound({
+    String? courseId,
     required String courseName,
+    double? courseLatitude,
+    double? courseLongitude,
     required RoundLength length,
     List<Hole>? holes,
   }) {
     ref.read(pendingShotProvider.notifier).clear();
     state = Round(
+      courseId: courseId,
       courseName: courseName,
+      courseLatitude: courseLatitude,
+      courseLongitude: courseLongitude,
       datePlayed: DateTime.now(),
       length: length,
       holes: (holes != null && holes.isNotEmpty)

@@ -157,7 +157,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       ref
           .read(roundProvider.notifier)
           .startNewRound(
+            courseId: course.id,
             courseName: course.displayName,
+            courseLatitude: course.location?.latitude,
+            courseLongitude: course.location?.longitude,
             length: _selectedLength,
             holes: holes,
           );
