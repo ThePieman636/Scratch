@@ -1,13 +1,40 @@
 import '../models/hole.dart';
 import '../models/round.dart';
 
-//Placehold for 18-hole course. Eventually replace with API data
-Round buildSampleRound() {
-  final pars = [4, 4, 3, 5, 4, 4, 3, 5, 4, 4, 4, 3, 5, 4, 4, 3, 5, 4];
+const List<int> defaultCoursePars = [
+  4,
+  4,
+  3,
+  5,
+  4,
+  4,
+  3,
+  5,
+  4,
+  4,
+  4,
+  3,
+  5,
+  4,
+  4,
+  3,
+  5,
+  4,
+];
 
+List<Hole> buildDefaultHoles(RoundLength length) {
+  final holeCount = length == RoundLength.nine ? 9 : 18;
+  return List.generate(holeCount, (i) {
+    final par = defaultCoursePars[i];
+    return Hole(number: i + 1, par: par, fairwayHit: par == 3 ? null : false);
+  });
+}
+
+// Placeholder for 18-hole course. Eventually replace with API data
+Round buildSampleRound() {
   return Round(
     courseName: 'Sample Course',
     length: RoundLength.eighteen,
-    holes: List.generate(pars.length, (i) => Hole(number: i + 1, par: pars[i])),
+    holes: buildDefaultHoles(RoundLength.eighteen),
   );
 }
