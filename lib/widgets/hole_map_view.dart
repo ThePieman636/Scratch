@@ -32,6 +32,7 @@ class HoleMapView extends ConsumerStatefulWidget {
   final double? fallbackLongitude;
   final VoidCallback? onPreviousHole;
   final VoidCallback? onNextHole;
+  final double? controlsBottomPadding;
   final Widget? bottomOverlay;
 
   const HoleMapView({
@@ -45,6 +46,7 @@ class HoleMapView extends ConsumerStatefulWidget {
     this.fallbackLongitude,
     this.onPreviousHole,
     this.onNextHole,
+    this.controlsBottomPadding,
     this.bottomOverlay,
   });
 
@@ -387,7 +389,9 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
         // Right-side floating pin placement & recenter controls
         Positioned(
           right: 12,
-          bottom: widget.bottomOverlay != null ? 92 : 16,
+          bottom:
+              widget.controlsBottomPadding ??
+              (widget.bottomOverlay != null ? 92 : 16),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -431,7 +435,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
           ),
         ),
 
-        // Optional docked bottom overlay (e.g., compact Track Shot bar)
+        // Optional docked bottom overlay
         if (widget.bottomOverlay != null)
           Positioned(
             left: 12,
@@ -504,7 +508,10 @@ class _LiveDistanceHud extends StatelessWidget {
         children: [
           if (onPreviousHole != null || onNextHole != null)
             IconButton(
-              icon: const Icon(Icons.chevron_left, color: Colors.white),
+              icon: Icon(
+                Icons.chevron_left,
+                color: onPreviousHole != null ? Colors.white : Colors.white30,
+              ),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
@@ -528,7 +535,7 @@ class _LiveDistanceHud extends StatelessWidget {
                 ),
                 if (holeYardage != null)
                   Text(
-                    'Card: $holeYardage yds',
+                    'Par $holePar • $holeYardage yds',
                     style: const TextStyle(fontSize: 11, color: Colors.white70),
                   ),
               ],
@@ -565,7 +572,10 @@ class _LiveDistanceHud extends StatelessWidget {
           ),
           if (onPreviousHole != null || onNextHole != null)
             IconButton(
-              icon: const Icon(Icons.chevron_right, color: Colors.white),
+              icon: Icon(
+                Icons.chevron_right,
+                color: onNextHole != null ? Colors.white : Colors.white30,
+              ),
               visualDensity: VisualDensity.compact,
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),

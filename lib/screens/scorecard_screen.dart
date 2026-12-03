@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/hole.dart';
 import '../models/shot.dart';
 import '../models/user_club.dart';
 import '../providers/round_provider.dart';
@@ -9,8 +10,6 @@ import '../widgets/hole_map_view.dart';
 import 'my_bag_screen.dart';
 import 'summary_screen.dart';
 
-enum _ScorecardViewMode { scorecard, map }
-
 class ScorecardScreen extends ConsumerStatefulWidget {
   const ScorecardScreen({super.key});
 
@@ -19,11 +18,36 @@ class ScorecardScreen extends ConsumerStatefulWidget {
 }
 
 class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
+  static const double _collapsedSheetSize = 0.25;
+  static const double _minSheetSize = 0.22;
+  static const double _expandedSheetSize = 0.80;
+  static const double _maxSheetSize = 0.85;
+
+  final DraggableScrollableController _sheetController =
+      DraggableScrollableController();
+
   int currentHole = 0; // Which hole we're looking at. Stays in local UI State
-  _ScorecardViewMode _viewMode = _ScorecardViewMode.scorecard;
   bool _isCapturingGps = false;
   String? _locationError;
   String? _lastShotMessage;
+
+  @override
+  void dispose() {
+    _sheetController.dispose();
+    super.dispose();
+  }
+
+  void _toggleSheetExpanded() {
+    if (!_sheetController.isAttached) return;
+    final target = _sheetController.size > 0.5
+        ? _collapsedSheetSize
+        : _expandedSheetSize;
+    _sheetController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 240),
+      curve: Curves.easeOutCubic,
+    );
+  }
 
   Future<void> _handleStartShot(int holeNumber) async {
     if (_isCapturingGps) return;
@@ -217,220 +241,129 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
         foregroundColor: colorScheme.onSurface,
         elevation: 0,
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-              child: SizedBox(
-                width: double.infinity,
-                child: SegmentedButton<_ScorecardViewMode>(
-                  segments: const [
-                    ButtonSegment<_ScorecardViewMode>(
-                      value: _ScorecardViewMode.scorecard,
-                      icon: Icon(Icons.view_list),
-                      label: Text('Scorecard'),
-                    ),
-                    ButtonSegment<_ScorecardViewMode>(
-                      value: _ScorecardViewMode.map,
-                      icon: Icon(Icons.satellite_alt),
-                      label: Text('Map'),
-                    ),
-                  ],
-                  selected: {_viewMode},
-                  onSelectionChanged: (selection) {
-                    setState(() {
-                      _viewMode = selection.first;
-                    });
-                  },
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final controlsBottomPadding =
+              constraints.maxHeight * _collapsedSheetSize + 14;
+
+          return Stack(
+            children: [
+              // Base layer: full-screen satellite hole map
+              Positioned.fill(
+                child: HoleMapView(
+                  courseKey: round.courseKey,
+                  holeNumber: hole.number,
+                  holePar: hole.par,
+                  holeYardage: hole.yardage,
+                  totalHoles: round.holes.length,
+                  fallbackLatitude: round.courseLatitude,
+                  fallbackLongitude: round.courseLongitude,
+                  controlsBottomPadding: controlsBottomPadding,
+                  onPreviousHole: holeIndex > 0
+                      ? () => setState(() {
+                          currentHole = holeIndex - 1;
+                          _locationError = null;
+                          _lastShotMessage = null;
+                        })
+                      : null,
+                  onNextHole: holeIndex < round.holes.length - 1
+                      ? () => setState(() {
+                          currentHole = holeIndex + 1;
+                          _locationError = null;
+                          _lastShotMessage = null;
+                        })
+                      : null,
                 ),
               ),
-            ),
-            Expanded(
-              child: _viewMode == _ScorecardViewMode.map
-                  ? HoleMapView(
-                      courseKey: round.courseKey,
-                      holeNumber: hole.number,
-                      holePar: hole.par,
-                      holeYardage: hole.yardage,
-                      totalHoles: round.holes.length,
-                      fallbackLatitude: round.courseLatitude,
-                      fallbackLongitude: round.courseLongitude,
-                      onPreviousHole: holeIndex > 0
-                          ? () => setState(() {
-                              currentHole = holeIndex - 1;
-                              _locationError = null;
-                              _lastShotMessage = null;
-                            })
-                          : null,
-                      onNextHole: holeIndex < round.holes.length - 1
-                          ? () => setState(() {
-                              currentHole = holeIndex + 1;
-                              _locationError = null;
-                              _lastShotMessage = null;
-                            })
-                          : null,
-                      bottomOverlay: _buildMapTrackShotBar(
-                        colorScheme: colorScheme,
-                        holeNumber: hole.number,
-                        pendingShot: pendingShot,
+
+              // Foreground layer: draggable scorecard & shot-tracking bottom sheet
+              DraggableScrollableSheet(
+                key: const ValueKey('scorecard-bottom-sheet'),
+                controller: _sheetController,
+                initialChildSize: _collapsedSheetSize,
+                minChildSize: _minSheetSize,
+                maxChildSize: _maxSheetSize,
+                snap: true,
+                snapSizes: const [_collapsedSheetSize, _expandedSheetSize],
+                builder: (context, scrollController) {
+                  return Container(
+                    decoration: const BoxDecoration(
+                      color: Color(0xF5121212),
+                      borderRadius: BorderRadius.vertical(
+                        top: Radius.circular(24),
                       ),
-                    )
-                  : Center(
+                      border: Border(
+                        top: BorderSide(color: Color(0xFF2E2E2E)),
+                        left: BorderSide(color: Color(0xFF2E2E2E)),
+                        right: BorderSide(color: Color(0xFF2E2E2E)),
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Color(0x99000000),
+                          blurRadius: 18,
+                          offset: Offset(0, -4),
+                        ),
+                      ],
+                    ),
+                    child: SafeArea(
+                      top: false,
                       child: SingleChildScrollView(
-                        padding: const EdgeInsets.all(24),
+                        controller: scrollController,
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Text(
-                              'Hole ${hole.number}',
-                              style: TextStyle(
-                                fontSize: 32,
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.primary,
+                            // Drag handle (tap also toggles collapsed/expanded)
+                            GestureDetector(
+                              key: const ValueKey('scorecard-sheet-handle'),
+                              behavior: HitTestBehavior.opaque,
+                              onTap: _toggleSheetExpanded,
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 10),
+                                child: Center(
+                                  child: Container(
+                                    width: 40,
+                                    height: 4,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white30,
+                                      borderRadius: BorderRadius.circular(2),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
+
+                            // Collapsed Row 1: Quick Strokes (- / +) stepper
+                            _buildStrokesRow(hole: hole, holeIndex: holeIndex),
                             const SizedBox(height: 8),
-                            Text(
-                              hole.yardage != null
-                                  ? 'Par ${hole.par} • ${hole.yardage} yds'
-                                  : 'Par ${hole.par}',
-                              style: TextStyle(
-                                fontSize: 20,
-                                color: colorScheme.secondary,
-                              ),
-                            ),
-                            const SizedBox(height: 32),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                IconButton(
-                                  iconSize: 40,
-                                  icon: const Icon(Icons.remove_circle_outline),
-                                  // ref.read + notifier: calls the method that changes state.
-                                  // We use read here, not watch, because we're not displaying
-                                  // anything here — we're just triggering an action on tap.
-                                  onPressed: () => ref
-                                      .read(roundProvider.notifier)
-                                      .changeScore(holeIndex, -1),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 24,
-                                  ),
-                                  child: Text(
-                                    '${hole.score}',
-                                    style: const TextStyle(fontSize: 48),
-                                  ),
-                                ),
-                                IconButton(
-                                  iconSize: 40,
-                                  icon: const Icon(Icons.add_circle_outline),
-                                  onPressed: () => ref
-                                      .read(roundProvider.notifier)
-                                      .changeScore(holeIndex, 1),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 40),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                IconButton(
-                                  iconSize: 32,
-                                  icon: const Icon(Icons.arrow_back_ios),
-                                  onPressed: holeIndex > 0
-                                      ? () => setState(() {
-                                          currentHole = holeIndex - 1;
-                                          _locationError = null;
-                                          _lastShotMessage = null;
-                                        })
-                                      : null,
-                                ),
-                                Text(
-                                  '${holeIndex + 1} / ${round.holes.length}',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    color: colorScheme.secondary,
-                                  ),
-                                ),
-                                IconButton(
-                                  iconSize: 32,
-                                  icon: const Icon(Icons.arrow_forward_ios),
-                                  onPressed: holeIndex < round.holes.length - 1
-                                      ? () => setState(() {
-                                          currentHole = holeIndex + 1;
-                                          _locationError = null;
-                                          _lastShotMessage = null;
-                                        })
-                                      : null,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 24),
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                              children: [
-                                // Fairway hit doesn't apply on par 3s, so skip it entirely
-                                // when this hole's par is 3 — an `if` right inside a
-                                // widget list is valid Dart: include the widget, or don't.
-                                if (hole.par != 3)
-                                  Column(
-                                    children: [
-                                      Text(
-                                        'Fairway',
-                                        style: TextStyle(
-                                          color: colorScheme.secondary,
-                                        ),
-                                      ),
-                                      IconButton(
-                                        icon: Icon(
-                                          hole.fairwayHit == true
-                                              ? Icons.check_circle
-                                              : Icons.circle_outlined,
-                                          color: hole.fairwayHit == true
-                                              ? colorScheme.primary
-                                              : colorScheme.secondary,
-                                        ),
-                                        onPressed: () => ref
-                                            .read(roundProvider.notifier)
-                                            .toggleFairwayHit(holeIndex),
-                                      ),
-                                    ],
-                                  ),
-                                Column(
-                                  children: [
-                                    Text(
-                                      'GIR',
-                                      style: TextStyle(
-                                        color: colorScheme.secondary,
-                                      ),
-                                    ),
-                                    IconButton(
-                                      icon: Icon(
-                                        hole.greenInRegulation
-                                            ? Icons.check_circle
-                                            : Icons.circle_outlined,
-                                        color: hole.greenInRegulation
-                                            ? colorScheme.primary
-                                            : colorScheme.secondary,
-                                      ),
-                                      onPressed: () => ref
-                                          .read(roundProvider.notifier)
-                                          .toggleGreenInRegulation(holeIndex),
-                                    ),
-                                  ],
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 24),
-                            _buildTrackShotSection(
+
+                            // Collapsed Row 2: Track Shot / Start Shot controls
+                            _buildTrackShotControls(
                               colorScheme: colorScheme,
                               holeNumber: hole.number,
                               pendingShot: pendingShot,
+                            ),
+
+                            // Expanded Scorecard Details
+                            const SizedBox(height: 16),
+                            const Divider(height: 1, color: Color(0xFF2A2A2A)),
+                            const SizedBox(height: 16),
+
+                            _buildPuttsRow(hole: hole, holeIndex: holeIndex),
+                            const SizedBox(height: 16),
+
+                            _buildFairwayAndGirRow(
+                              hole: hole,
+                              holeIndex: holeIndex,
+                            ),
+                            const SizedBox(height: 16),
+
+                            _buildHoleShotsCard(
+                              holeNumber: hole.number,
                               holeShots: holeShots,
                             ),
-                            const SizedBox(height: 24),
+                            const SizedBox(height: 20),
+
                             SizedBox(
                               width: double.infinity,
                               child: ElevatedButton(
@@ -444,8 +377,8 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                                   );
                                 },
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: colorScheme.primary,
-                                  foregroundColor: colorScheme.onPrimary,
+                                  backgroundColor: const Color(0xFF4CAF50),
+                                  foregroundColor: Colors.black,
                                   padding: const EdgeInsets.symmetric(
                                     vertical: 16,
                                   ),
@@ -461,268 +394,313 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                         ),
                       ),
                     ),
+                  );
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildStrokesRow({required Hole hole, required int holeIndex}) {
+    return Row(
+      children: [
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Strokes',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            Text(
+              'Hole ${hole.number} • Par ${hole.par}',
+              style: const TextStyle(fontSize: 12, color: Colors.white60),
             ),
           ],
         ),
-      ),
+        const Spacer(),
+        IconButton(
+          tooltip: 'Decrease strokes',
+          iconSize: 32,
+          visualDensity: VisualDensity.compact,
+          color: Colors.white,
+          icon: const Icon(Icons.remove_circle_outline),
+          onPressed: () =>
+              ref.read(roundProvider.notifier).changeScore(holeIndex, -1),
+        ),
+        SizedBox(
+          width: 44,
+          child: Text(
+            '${hole.score}',
+            key: const ValueKey('scorecard-strokes-value'),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.bold,
+              color: Colors.white,
+            ),
+          ),
+        ),
+        IconButton(
+          tooltip: 'Increase strokes',
+          iconSize: 32,
+          visualDensity: VisualDensity.compact,
+          color: const Color(0xFF4CAF50),
+          icon: const Icon(Icons.add_circle_outline),
+          onPressed: () =>
+              ref.read(roundProvider.notifier).changeScore(holeIndex, 1),
+        ),
+      ],
     );
   }
 
-  Widget _buildMapTrackShotBar({
+  Widget _buildTrackShotControls({
     required ColorScheme colorScheme,
     required int holeNumber,
     required PendingShot? pendingShot,
   }) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (pendingShot == null)
+          Row(
+            children: [
+              const Icon(Icons.my_location, size: 18, color: Color(0xFF4CAF50)),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _lastShotMessage ?? 'Track Shot',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: _lastShotMessage != null
+                        ? const Color(0xFF4CAF50)
+                        : Colors.white70,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: _isCapturingGps
+                    ? null
+                    : () => _handleStartShot(holeNumber),
+                icon: _isCapturingGps
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.black,
+                        ),
+                      )
+                    : const Icon(Icons.play_arrow, size: 18),
+                label: const Text('Start Shot'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4CAF50),
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                ),
+              ),
+            ],
+          )
+        else
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  pendingShot.holeNumber == holeNumber
+                      ? 'Tracking ${pendingShot.club} — tap End Shot at your ball'
+                      : 'Tracking ${pendingShot.club} on Hole ${pendingShot.holeNumber}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              ElevatedButton.icon(
+                onPressed: _isCapturingGps
+                    ? null
+                    : () => _handleEndShot(pendingShot),
+                icon: _isCapturingGps
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.black,
+                        ),
+                      )
+                    : const Icon(Icons.flag, size: 16),
+                label: const Text('End Shot'),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF4CAF50),
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Cancel shot',
+                icon: const Icon(Icons.close, color: Colors.white70, size: 20),
+                visualDensity: VisualDensity.compact,
+                onPressed: _isCapturingGps
+                    ? null
+                    : () => ref.read(pendingShotProvider.notifier).clear(),
+              ),
+            ],
+          ),
+        if (_locationError != null) ...[
+          const SizedBox(height: 6),
+          Text(
+            _locationError!,
+            style: TextStyle(fontSize: 12, color: colorScheme.error),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPuttsRow({required Hole hole, required int holeIndex}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       decoration: BoxDecoration(
-        color: const Color(0xEB0A0A0A),
-        borderRadius: BorderRadius.circular(14),
+        color: const Color(0xFF1C1C1C),
+        borderRadius: BorderRadius.circular(12),
         border: Border.all(color: const Color(0xFF2E2E2E)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x66000000),
-            blurRadius: 10,
-            offset: Offset(0, 4),
+      ),
+      child: Row(
+        children: [
+          const Text(
+            'Putts',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+          const Spacer(),
+          IconButton(
+            tooltip: 'Decrease putts',
+            visualDensity: VisualDensity.compact,
+            color: Colors.white70,
+            icon: const Icon(Icons.remove),
+            onPressed: () =>
+                ref.read(roundProvider.notifier).changePutts(holeIndex, -1),
+          ),
+          SizedBox(
+            width: 36,
+            child: Text(
+              '${hole.putts}',
+              key: const ValueKey('scorecard-putts-value'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.bold,
+                color: Colors.white,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Increase putts',
+            visualDensity: VisualDensity.compact,
+            color: const Color(0xFF4CAF50),
+            icon: const Icon(Icons.add),
+            onPressed: () =>
+                ref.read(roundProvider.notifier).changePutts(holeIndex, 1),
           ),
         ],
       ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (pendingShot == null)
-            Row(
-              children: [
-                const Icon(
-                  Icons.my_location,
-                  size: 18,
-                  color: Color(0xFF4CAF50),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    _lastShotMessage ?? 'Track Shot',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: _lastShotMessage != null
-                          ? const Color(0xFF4CAF50)
-                          : Colors.white,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  onPressed: _isCapturingGps
-                      ? null
-                      : () => _handleStartShot(holeNumber),
-                  icon: _isCapturingGps
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.black,
-                          ),
-                        )
-                      : const Icon(Icons.play_arrow, size: 18),
-                  label: const Text('Start Shot'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF4CAF50),
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                  ),
-                ),
-              ],
-            )
-          else
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'Tracking ${pendingShot.club} (Hole ${pendingShot.holeNumber})',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                ElevatedButton.icon(
-                  onPressed: _isCapturingGps
-                      ? null
-                      : () => _handleEndShot(pendingShot),
-                  icon: _isCapturingGps
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.black,
-                          ),
-                        )
-                      : const Icon(Icons.flag, size: 16),
-                  label: const Text('End Shot'),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: const Color(0xFF4CAF50),
-                    foregroundColor: Colors.black,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Cancel shot',
-                  icon: const Icon(
-                    Icons.close,
-                    color: Colors.white70,
-                    size: 20,
-                  ),
-                  visualDensity: VisualDensity.compact,
-                  onPressed: _isCapturingGps
-                      ? null
-                      : () => ref.read(pendingShotProvider.notifier).clear(),
-                ),
-              ],
-            ),
-          if (_locationError != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              _locationError!,
-              style: TextStyle(fontSize: 12, color: colorScheme.error),
-            ),
-          ],
-        ],
-      ),
     );
   }
 
-  Widget _buildTrackShotSection({
-    required ColorScheme colorScheme,
+  Widget _buildFairwayAndGirRow({required Hole hole, required int holeIndex}) {
+    return Row(
+      children: [
+        // Fairway hit doesn't apply on par 3s, so skip it when par is 3.
+        if (hole.par != 3) ...[
+          Expanded(
+            child: _StatToggleTile(
+              label: 'Fairway',
+              isActive: hole.fairwayHit == true,
+              onTap: () =>
+                  ref.read(roundProvider.notifier).toggleFairwayHit(holeIndex),
+            ),
+          ),
+          const SizedBox(width: 12),
+        ],
+        Expanded(
+          child: _StatToggleTile(
+            label: 'GIR',
+            isActive: hole.greenInRegulation,
+            onTap: () => ref
+                .read(roundProvider.notifier)
+                .toggleGreenInRegulation(holeIndex),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildHoleShotsCard({
     required int holeNumber,
-    required PendingShot? pendingShot,
     required List<Shot> holeShots,
   }) {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: colorScheme.surface,
+        color: const Color(0xFF1C1C1C),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colorScheme.outline),
+        border: Border.all(color: const Color(0xFF2E2E2E)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
             children: [
-              Icon(Icons.my_location, size: 18, color: colorScheme.primary),
-              const SizedBox(width: 8),
               Text(
-                'Track Shot',
-                style: TextStyle(
-                  fontSize: 16,
+                'Shots on Hole $holeNumber',
+                style: const TextStyle(
+                  fontSize: 14,
                   fontWeight: FontWeight.w600,
-                  color: colorScheme.onSurface,
+                  color: Colors.white,
                 ),
               ),
               const Spacer(),
-              if (holeShots.isNotEmpty)
-                Text(
-                  '${holeShots.length} logged',
-                  style: TextStyle(fontSize: 13, color: colorScheme.secondary),
-                ),
+              Text(
+                '${holeShots.length} logged',
+                style: const TextStyle(fontSize: 12, color: Colors.white60),
+              ),
             ],
           ),
-          const SizedBox(height: 12),
-          if (pendingShot == null)
-            OutlinedButton.icon(
-              onPressed: _isCapturingGps
-                  ? null
-                  : () => _handleStartShot(holeNumber),
-              icon: _isCapturingGps
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.play_arrow),
-              label: const Text('Start Shot'),
-            )
-          else ...[
-            Text(
-              pendingShot.holeNumber == holeNumber
-                  ? 'Tracking ${pendingShot.club} — tap End Shot at your ball'
-                  : 'Tracking ${pendingShot.club} on Hole ${pendingShot.holeNumber}',
-              style: TextStyle(fontSize: 13, color: colorScheme.secondary),
-            ),
+          if (holeShots.isEmpty) ...[
             const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(
-                  child: ElevatedButton.icon(
-                    onPressed: _isCapturingGps
-                        ? null
-                        : () => _handleEndShot(pendingShot),
-                    icon: _isCapturingGps
-                        ? SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: colorScheme.onPrimary,
-                            ),
-                          )
-                        : const Icon(Icons.flag),
-                    label: const Text('End Shot'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: colorScheme.primary,
-                      foregroundColor: colorScheme.onPrimary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                TextButton(
-                  onPressed: _isCapturingGps
-                      ? null
-                      : () => ref.read(pendingShotProvider.notifier).clear(),
-                  child: const Text('Cancel'),
-                ),
-              ],
+            const Text(
+              'No shots logged on this hole yet. Tap Start Shot above to track distances.',
+              style: TextStyle(fontSize: 13, color: Colors.white54),
             ),
-          ],
-          if (_lastShotMessage != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _lastShotMessage!,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: colorScheme.primary,
-              ),
-            ),
-          ],
-          if (_locationError != null) ...[
-            const SizedBox(height: 8),
-            Text(
-              _locationError!,
-              style: TextStyle(fontSize: 13, color: colorScheme.error),
-            ),
-          ],
-          if (holeShots.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Divider(height: 1, color: colorScheme.outline),
-            const SizedBox(height: 8),
+          ] else ...[
+            const SizedBox(height: 10),
+            const Divider(height: 1, color: Color(0xFF2E2E2E)),
+            const SizedBox(height: 6),
             ...holeShots.map((shot) {
               final clubLabel = shot.club ?? 'Shot';
               final distanceLabel = shot.distanceYards != null
@@ -735,17 +713,17 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
                     Expanded(
                       child: Text(
                         '#${shot.shotNumber} $clubLabel — $distanceLabel',
-                        style: TextStyle(
+                        style: const TextStyle(
                           fontSize: 14,
-                          color: colorScheme.onSurface,
+                          color: Colors.white,
                         ),
                       ),
                     ),
                     IconButton(
-                      icon: Icon(
+                      icon: const Icon(
                         Icons.delete_outline,
                         size: 20,
-                        color: colorScheme.secondary,
+                        color: Colors.white60,
                       ),
                       tooltip: 'Delete shot',
                       visualDensity: VisualDensity.compact,
@@ -762,6 +740,57 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
             }),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _StatToggleTile extends StatelessWidget {
+  final String label;
+  final bool isActive;
+  final VoidCallback onTap;
+
+  const _StatToggleTile({
+    required this.label,
+    required this.isActive,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xFF1C1C1C),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(
+          color: isActive ? const Color(0xFF4CAF50) : const Color(0xFF2E2E2E),
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                isActive ? Icons.check_circle : Icons.circle_outlined,
+                size: 20,
+                color: isActive ? const Color(0xFF4CAF50) : Colors.white60,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: isActive ? Colors.white : Colors.white70,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

@@ -65,6 +65,13 @@ void main() {
             userClubRepositoryProvider.overrideWithValue(
               InMemoryUserClubRepository(),
             ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(_FakeLocationService()),
           ],
           child: const MyApp(),
         ),
@@ -95,25 +102,42 @@ void main() {
       await tester.tap(find.text('Start Round'));
       await tester.pumpAndSettle();
 
-      // Now on ScorecardScreen for Hole 1 (Par 4).
+      // Now on map-first ScorecardScreen for Hole 1/9 (Par 4).
       expect(find.text('Pebble Beach'), findsOneWidget);
-      expect(find.text('Hole 1'), findsOneWidget);
-      expect(find.text('1 / 9'), findsOneWidget);
-      expect(find.text('0'), findsOneWidget);
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.text('Hole 1/9 • Par 4'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('scorecard-strokes-value')))
+            .data,
+        '0',
+      );
 
       // Decrementing at 0 stays clamped at 0.
       await tester.tap(find.byIcon(Icons.remove_circle_outline));
       await tester.pump();
-      expect(find.text('0'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('scorecard-strokes-value')))
+            .data,
+        '0',
+      );
 
-      // Enter a score of 5 (+1 on Par 4).
+      // Enter a score of 5 (+1 on Par 4) directly from collapsed sheet.
       for (var i = 0; i < 5; i++) {
         await tester.tap(find.byIcon(Icons.add_circle_outline));
         await tester.pump();
       }
-      expect(find.text('5'), findsOneWidget);
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('scorecard-strokes-value')))
+            .data,
+        '5',
+      );
 
-      // Finish round -> active SummaryScreen shows Save & Done.
+      // Expand draggable scorecard sheet and tap Finish Round.
+      await tester.tap(find.byKey(const ValueKey('scorecard-sheet-handle')));
+      await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('Finish Round'));
       await tester.tap(find.text('Finish Round'));
       await tester.pumpAndSettle();
@@ -222,6 +246,13 @@ void main() {
             userClubRepositoryProvider.overrideWithValue(
               InMemoryUserClubRepository(),
             ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(_FakeLocationService()),
             courseApiServiceProvider.overrideWithValue(
               CourseApiService(client: mockClient),
             ),
@@ -261,11 +292,11 @@ void main() {
       await tester.tap(find.text('Start Round'));
       await tester.pumpAndSettle();
 
-      // Scorecard displays real course name, 9-hole length, and White tee hole 1 par/yardage.
+      // Map-first Scorecard displays real course name, 9-hole HUD, and White tee yardage.
       expect(find.text('Pinehurst Resort - Course No. 2'), findsOneWidget);
-      expect(find.text('Hole 1'), findsOneWidget);
+      expect(find.byType(FlutterMap), findsOneWidget);
+      expect(find.text('Hole 1/9 • Par 4'), findsOneWidget);
       expect(find.text('Par 4 • 395 yds'), findsOneWidget);
-      expect(find.text('1 / 9'), findsOneWidget);
     },
   );
 
@@ -294,6 +325,12 @@ void main() {
             userClubRepositoryProvider.overrideWithValue(
               InMemoryUserClubRepository(),
             ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
             locationServiceProvider.overrideWithValue(fakeLocation),
           ],
           child: const MyApp(),
@@ -310,21 +347,21 @@ void main() {
       await tester.tap(find.text('Start Round'));
       await tester.pumpAndSettle();
 
-      // Tap Start Shot -> pick Driver from empty-bag fallback -> tap End Shot.
-      await tester.ensureVisible(find.text('Start Shot'));
+      // Tap Start Shot directly from collapsed sheet -> pick Driver -> tap End Shot.
       await tester.tap(find.text('Start Shot'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Driver'));
       await tester.pumpAndSettle();
 
       expect(find.text('End Shot'), findsOneWidget);
-      await tester.ensureVisible(find.text('End Shot'));
       await tester.tap(find.text('End Shot'));
       await tester.pumpAndSettle();
 
+      // Expand sheet to inspect shot list and tap Finish Round.
+      await tester.tap(find.byKey(const ValueKey('scorecard-sheet-handle')));
+      await tester.pumpAndSettle();
       expect(find.text('#1 Driver — $expectedYards yds'), findsOneWidget);
 
-      // Verify tracked shot carries through to SummaryScreen and saved history.
       await tester.ensureVisible(find.text('Finish Round'));
       await tester.tap(find.text('Finish Round'));
       await tester.pumpAndSettle();
@@ -334,7 +371,7 @@ void main() {
         findsOneWidget,
       );
 
-      // Go back to ScorecardScreen and delete the shot.
+      // Go back to ScorecardScreen and delete the shot from the expanded sheet.
       await tester.pageBack();
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byIcon(Icons.delete_outline));
@@ -361,6 +398,10 @@ void main() {
           userClubRepositoryProvider.overrideWithValue(
             InMemoryUserClubRepository(),
           ),
+          holePinRepositoryProvider.overrideWithValue(
+            InMemoryHolePinRepository(),
+          ),
+          holeMapTileProviderProvider.overrideWithValue(_OfflineTileProvider()),
           locationServiceProvider.overrideWithValue(deniedLocation),
         ],
         child: const MyApp(),
@@ -376,15 +417,17 @@ void main() {
     await tester.tap(find.text('Start Round'));
     await tester.pumpAndSettle();
 
-    await tester.ensureVisible(find.text('Start Shot'));
     await tester.tap(find.text('Start Shot'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Driver'));
     await tester.pumpAndSettle();
 
     expect(
-      find.text(
-        'Location permission denied. Allow location access to measure GPS shot distances.',
+      find.descendant(
+        of: find.byKey(const ValueKey('scorecard-bottom-sheet')),
+        matching: find.text(
+          'Location permission denied. Allow location access to measure GPS shot distances.',
+        ),
       ),
       findsOneWidget,
     );
@@ -420,6 +463,13 @@ void main() {
             userClubRepositoryProvider.overrideWithValue(
               InMemoryUserClubRepository(),
             ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(_FakeLocationService()),
           ],
           child: const MyApp(),
         ),
@@ -514,6 +564,12 @@ void main() {
               InMemoryRoundRepository(),
             ),
             userClubRepositoryProvider.overrideWithValue(clubRepo),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
             locationServiceProvider.overrideWithValue(fakeLocation),
           ],
           child: const MyApp(),
@@ -592,7 +648,6 @@ void main() {
       await tester.tap(find.text('Start Round'));
       await tester.pumpAndSettle();
 
-      await tester.ensureVisible(find.text('Start Shot'));
       await tester.tap(find.text('Start Shot'));
       await tester.pumpAndSettle();
 
@@ -608,7 +663,7 @@ void main() {
   );
 
   testWidgets(
-    'ScorecardScreen toggles to satellite Map view with live distance HUD, pin placement, and Track Shot without live tile requests',
+    'ScorecardScreen renders map-first layout with floating HUD, collapsed quick controls, pin placement, and expandable scorecard sheet without live tile requests',
     (WidgetTester tester) async {
       final pinRepo = InMemoryHolePinRepository(
         initialPins: [
@@ -658,23 +713,18 @@ void main() {
       await tester.tap(find.text('Start Round'));
       await tester.pumpAndSettle();
 
-      // Starts on Scorecard view with Scorecard / Map toggle visible.
-      expect(find.text('Scorecard'), findsOneWidget);
-      expect(find.text('Map'), findsOneWidget);
-      expect(find.byType(FlutterMap), findsNothing);
-
-      // Flip to Map view.
-      await tester.tap(find.text('Map'));
-      await tester.pumpAndSettle();
-
+      // No Scorecard / Map SegmentedButton toggle; satellite map is immediately full-screen background.
+      expect(find.byType(SegmentedButton), findsNothing);
       expect(find.byType(FlutterMap), findsOneWidget);
       expect(find.byType(HoleMapView), findsOneWidget);
+      expect(find.byType(DraggableScrollableSheet), findsOneWidget);
 
       // Verify Esri World Imagery URL template is configured.
       final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
       expect(tileLayer.urlTemplate, esriWorldImageryUrlTemplate);
 
-      // Verify saved pins, live player marker, live distance HUD, and Track Shot button render.
+      // Verify floating top HUD, markers, and collapsed quick controls render simultaneously.
+      expect(find.text('Hole 1/18 • Par 4'), findsOneWidget);
       expect(find.byKey(const ValueKey('hole-map-tee-marker')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('hole-map-green-marker')),
@@ -689,7 +739,27 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('TO GREEN'), findsOneWidget);
+      expect(find.text('Strokes'), findsOneWidget);
       expect(find.text('Start Shot'), findsOneWidget);
+
+      // Floating map controls sit cleanly above the collapsed scorecard sheet without overlap.
+      final recenterBottom = tester
+          .getBottomRight(find.byTooltip('Center map'))
+          .dy;
+      final sheetTop = tester
+          .getTopLeft(find.byKey(const ValueKey('scorecard-sheet-handle')))
+          .dy;
+      expect(recenterBottom, lessThanOrEqualTo(sheetTop));
+
+      // Quick strokes stepper works right in the collapsed sheet.
+      await tester.tap(find.byIcon(Icons.add_circle_outline));
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('scorecard-strokes-value')))
+            .data,
+        '1',
+      );
 
       // Enter Set Green mode, verify prompt banner, tap map to update Green pin.
       await tester.tap(find.text('Set Green'));
@@ -699,12 +769,12 @@ void main() {
         findsOneWidget,
       );
 
-      await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
+      final mapRect = tester.getRect(find.byType(FlutterMap));
+      await tester.tapAt(Offset(mapRect.center.dx, mapRect.top + 180));
       // Advance past flutter_map's double-tap disambiguation timeout so onTap fires.
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
 
-      // Banner closes after saving, and pin repository holds updated coordinates.
       expect(
         find.text('Tap anywhere on the map to place Green pin'),
         findsNothing,
@@ -713,11 +783,32 @@ void main() {
       expect(savedPins[1]?.hasGreen, isTrue);
       expect(savedPins[1]?.hasTee, isTrue);
 
-      // Flip back to Scorecard view cleanly.
-      await tester.tap(find.text('Scorecard'));
+      // Swipe up on the drag handle to expand the scorecard sheet and access Putts, Fairway, GIR, and Finish Round.
+      await tester.drag(
+        find.byKey(const ValueKey('scorecard-sheet-handle')),
+        const Offset(0, -320),
+      );
       await tester.pumpAndSettle();
-      expect(find.byType(FlutterMap), findsNothing);
+
+      expect(find.text('Putts'), findsOneWidget);
+      expect(find.text('Fairway'), findsOneWidget);
+      expect(find.text('GIR'), findsOneWidget);
+      expect(find.text('Shots on Hole 1'), findsOneWidget);
       expect(find.text('Finish Round'), findsOneWidget);
+
+      // Increment putts and toggle Fairway & GIR in the expanded sheet.
+      await tester.tap(find.byTooltip('Increase putts'));
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('scorecard-putts-value')))
+            .data,
+        '1',
+      );
+      await tester.tap(find.text('Fairway'));
+      await tester.tap(find.text('GIR'));
+      await tester.pump();
+      expect(find.byIcon(Icons.check_circle), findsNWidgets(2));
     },
   );
 
