@@ -4,15 +4,43 @@ import '../models/round.dart';
 import '../providers/round_history_provider.dart';
 import '../providers/round_provider.dart';
 
-class SummaryScreen extends ConsumerWidget {
+class SummaryScreen extends ConsumerStatefulWidget {
   final Round? round;
 
   const SummaryScreen({super.key, this.round});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final isReadOnly = round != null;
-    final Round displayRound = round ?? ref.watch(roundProvider);
+  ConsumerState<SummaryScreen> createState() => _SummaryScreenState();
+}
+
+class _SummaryScreenState extends ConsumerState<SummaryScreen> {
+  bool _isSaving = false;
+
+  Future<void> _saveAndDone(Round displayRound) async {
+    if (_isSaving) return;
+    setState(() => _isSaving = true);
+    try {
+      await ref.read(roundHistoryProvider.notifier).addRound(displayRound);
+      if (mounted) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isSaving = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Failed to save round. Please try again.'),
+            backgroundColor: Theme.of(context).colorScheme.error,
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isReadOnly = widget.round != null;
+    final Round displayRound = widget.round ?? ref.watch(roundProvider);
     final colorScheme = Theme.of(context).colorScheme;
     final fairwayEligibleHoles = displayRound.holes
         .where((h) => h.par != 3)
@@ -146,12 +174,9 @@ class SummaryScreen extends ConsumerWidget {
               if (!isReadOnly) ...[
                 const SizedBox(height: 16),
                 ElevatedButton(
-                  onPressed: () {
-                    ref
-                        .read(roundHistoryProvider.notifier)
-                        .addRound(displayRound);
-                    Navigator.of(context).popUntil((route) => route.isFirst);
-                  },
+                  onPressed: _isSaving
+                      ? null
+                      : () => _saveAndDone(displayRound),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: colorScheme.primary,
                     foregroundColor: colorScheme.onPrimary,
@@ -161,7 +186,16 @@ class SummaryScreen extends ConsumerWidget {
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  child: const Text('Save & Done'),
+                  child: _isSaving
+                      ? SizedBox(
+                          height: 20,
+                          width: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: colorScheme.onPrimary,
+                          ),
+                        )
+                      : const Text('Save & Done'),
                 ),
               ],
             ],
