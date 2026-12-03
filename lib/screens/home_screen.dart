@@ -10,7 +10,7 @@ class HomeScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final rounds = ref.watch(roundHistoryProvider);
+    final roundsAsync = ref.watch(roundHistoryProvider);
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
@@ -75,27 +75,71 @@ class HomeScreen extends ConsumerWidget {
               ),
               const SizedBox(height: 12),
               Expanded(
-                child: rounds.isEmpty
-                    ? _EmptyHistoryState(colorScheme: colorScheme)
-                    : ListView.separated(
-                        itemCount: rounds.length,
-                        separatorBuilder: (_, _) => const SizedBox(height: 12),
-                        itemBuilder: (context, index) {
-                          final round = rounds[index];
-                          return _RoundHistoryCard(
-                            round: round,
-                            onTap: () {
-                              Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (context) =>
-                                      SummaryScreen(round: round),
-                                ),
-                              );
-                            },
-                          );
-                        },
-                      ),
+                child: roundsAsync.when(
+                  loading: () =>
+                      const Center(child: CircularProgressIndicator()),
+                  error: (error, _) => Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          'Could not load saved rounds.',
+                          style: TextStyle(color: colorScheme.error),
+                        ),
+                        const SizedBox(height: 12),
+                        OutlinedButton(
+                          onPressed: () => ref.invalidate(roundHistoryProvider),
+                          child: const Text('Retry'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  data: (rounds) => rounds.isEmpty
+                      ? _EmptyHistoryState(colorScheme: colorScheme)
+                      : ListView.separated(
+                          itemCount: rounds.length,
+                          separatorBuilder: (_, _) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (context, index) {
+                            final round = rounds[index];
+                            return _RoundHistoryCard(
+                              round: round,
+                              onTap: () {
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (context) =>
+                                        SummaryScreen(round: round),
+                                  ),
+                                );
+                              },
+                              onDelete: round.id == null
+                                  ? null
+                                  : () async {
+                                      try {
+                                        await ref
+                                            .read(roundHistoryProvider.notifier)
+                                            .deleteRound(round.id!);
+                                      } catch (_) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            SnackBar(
+                                              content: const Text(
+                                                'Failed to delete round.',
+                                              ),
+                                              backgroundColor:
+                                                  colorScheme.error,
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                            );
+                          },
+                        ),
+                ),
               ),
             ],
           ),
@@ -144,8 +188,13 @@ class _EmptyHistoryState extends StatelessWidget {
 class _RoundHistoryCard extends StatelessWidget {
   final Round round;
   final VoidCallback onTap;
+  final VoidCallback? onDelete;
 
-  const _RoundHistoryCard({required this.round, required this.onTap});
+  const _RoundHistoryCard({
+    required this.round,
+    required this.onTap,
+    this.onDelete,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -212,8 +261,20 @@ class _RoundHistoryCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(width: 8),
-              Icon(Icons.chevron_right, color: colorScheme.secondary),
+              if (onDelete != null) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  icon: Icon(
+                    Icons.delete_outline,
+                    color: colorScheme.secondary,
+                  ),
+                  tooltip: 'Delete round',
+                  onPressed: onDelete,
+                ),
+              ] else ...[
+                const SizedBox(width: 8),
+                Icon(Icons.chevron_right, color: colorScheme.secondary),
+              ],
             ],
           ),
         ),

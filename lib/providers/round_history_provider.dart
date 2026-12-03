@@ -1,30 +1,33 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../data/round_repository.dart';
 import '../models/round.dart';
 
-class RoundHistoryNotifier extends Notifier<List<Round>> {
-  int _idCounter = 0;
-
+class RoundHistoryNotifier extends AsyncNotifier<List<Round>> {
   @override
-  List<Round> build() => const [];
-
-  String _generateId() =>
-      '${DateTime.now().microsecondsSinceEpoch}-${_idCounter++}';
-
-  void addRound(Round round) {
-    final roundWithId = round.id == null
-        ? round.copyWith(id: _generateId())
-        : round;
-    final updated = [...state, roundWithId]
-      ..sort((a, b) => b.datePlayed.compareTo(a.datePlayed));
-    state = List.unmodifiable(updated);
+  Future<List<Round>> build() async {
+    return ref.read(roundRepositoryProvider).fetchRounds();
   }
 
-  void deleteRound(String id) {
-    state = List.unmodifiable(state.where((round) => round.id != id));
+  Future<void> addRound(Round round) async {
+    final savedRound = await ref.read(roundRepositoryProvider).saveRound(round);
+    final current = state.value ?? const <Round>[];
+    final updated = [
+      ...current.where((existing) => existing.id != savedRound.id),
+      savedRound,
+    ]..sort((a, b) => b.datePlayed.compareTo(a.datePlayed));
+    state = AsyncData(List.unmodifiable(updated));
+  }
+
+  Future<void> deleteRound(String id) async {
+    await ref.read(roundRepositoryProvider).deleteRound(id);
+    final current = state.value ?? const <Round>[];
+    state = AsyncData(
+      List.unmodifiable(current.where((round) => round.id != id)),
+    );
   }
 }
 
 final roundHistoryProvider =
-    NotifierProvider<RoundHistoryNotifier, List<Round>>(
+    AsyncNotifierProvider<RoundHistoryNotifier, List<Round>>(
       RoundHistoryNotifier.new,
     );

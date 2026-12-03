@@ -2,13 +2,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:scratch/data/round_repository.dart';
 import 'package:scratch/main.dart';
 
 void main() {
   testWidgets(
-    'End-to-end flow: start round, score hole, save to history, and view read-only summary',
+    'End-to-end flow: start round, score hole, save to history, view read-only summary, and delete',
     (WidgetTester tester) async {
-      await tester.pumpWidget(const ProviderScope(child: MyApp()));
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
 
       // Starts on HomeScreen with empty state.
       expect(find.text('Scratch'), findsOneWidget);
@@ -71,6 +82,14 @@ void main() {
       expect(find.text('Round Summary'), findsOneWidget);
       expect(find.text('Total: 5 (+1)'), findsOneWidget);
       expect(find.text('Save & Done'), findsNothing);
+
+      // Return to HomeScreen and delete the saved round.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.delete_outline));
+      await tester.pumpAndSettle();
+      expect(find.text('Pebble Beach'), findsNothing);
+      expect(find.text('No rounds yet'), findsOneWidget);
     },
   );
 }
