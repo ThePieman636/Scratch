@@ -30,10 +30,11 @@ class HoleMapView extends ConsumerStatefulWidget {
   final int? totalHoles;
   final double? fallbackLatitude;
   final double? fallbackLongitude;
+  final VoidCallback? onBack;
   final VoidCallback? onPreviousHole;
   final VoidCallback? onNextHole;
-  final double? controlsBottomPadding;
-  final Widget? bottomOverlay;
+  final VoidCallback? onOpenFullScorecard;
+  final double bottomHudPadding;
 
   const HoleMapView({
     super.key,
@@ -44,10 +45,11 @@ class HoleMapView extends ConsumerStatefulWidget {
     this.totalHoles,
     this.fallbackLatitude,
     this.fallbackLongitude,
+    this.onBack,
     this.onPreviousHole,
     this.onNextHole,
-    this.controlsBottomPadding,
-    this.bottomOverlay,
+    this.onOpenFullScorecard,
+    this.bottomHudPadding = 16.0,
   });
 
   @override
@@ -60,6 +62,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
 
   LatLng? _playerPosition;
   String? _gpsStatusMessage;
+  bool _gpsWarningDismissed = false;
   String? _pinErrorMessage;
   _PinPlacementMode _placementMode = _PinPlacementMode.none;
   bool _isSavingPin = false;
@@ -114,6 +117,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
           setState(() {
             _playerPosition = nextPos;
             _gpsStatusMessage = null;
+            _gpsWarningDismissed = false;
           });
           if (isFirstFix && !_hasCenteredForCurrentHole && _isMapReady) {
             final pin = ref.read(
@@ -132,15 +136,14 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
           if (!mounted) return;
           final message = error is LocationException
               ? error.message
-              : 'Live GPS unavailable — you can still view and place pins.';
+              : 'GPS unavailable';
           setState(() {
             _gpsStatusMessage = message;
           });
         },
       );
     } catch (_) {
-      _gpsStatusMessage =
-          'Live GPS unavailable — you can still view and place pins.';
+      _gpsStatusMessage = 'GPS unavailable';
     }
   }
 
@@ -222,7 +225,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _pinErrorMessage = 'Could not save pin. Please try again.';
+        _pinErrorMessage = 'Could not save pin. Try again.';
       });
     } finally {
       if (mounted) {
@@ -313,286 +316,496 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
       ],
     ];
 
+    final showGpsChip = _gpsStatusMessage != null && !_gpsWarningDismissed;
+    final topSafePadding = MediaQuery.paddingOf(context).top;
+
     return Stack(
       children: [
-        FlutterMap(
-          mapController: _mapController,
-          options: MapOptions(
-            initialCenter: _resolveInitialCenter(pin),
-            initialZoom: 17.0,
-            minZoom: 3.0,
-            maxZoom: 19.0,
-            onMapReady: () {
-              _isMapReady = true;
-              _centerMapIfPossible(pin);
-            },
-            onTap: _handleMapTap,
-          ),
-          children: [
-            TileLayer(
-              urlTemplate: esriWorldImageryUrlTemplate,
-              userAgentPackageName: 'com.scratch.golf',
-              tileProvider: tileProvider,
+        // 100% edge-to-edge satellite map behind status bar and overlays
+        Positioned.fill(
+          child: FlutterMap(
+            mapController: _mapController,
+            options: MapOptions(
+              initialCenter: _resolveInitialCenter(pin),
+              initialZoom: 17.0,
+              minZoom: 3.0,
+              maxZoom: 19.0,
+              onMapReady: () {
+                _isMapReady = true;
+                _centerMapIfPossible(pin);
+              },
+              onTap: _handleMapTap,
             ),
-            if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
-            if (markers.isNotEmpty) MarkerLayer(markers: markers),
-          ],
+            children: [
+              TileLayer(
+                urlTemplate: esriWorldImageryUrlTemplate,
+                userAgentPackageName: 'com.scratch.golf',
+                tileProvider: tileProvider,
+              ),
+              if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
+              if (markers.isNotEmpty) MarkerLayer(markers: markers),
+            ],
+          ),
         ),
 
-        // Top Live Distance HUD + Hole switcher
+        // Floating Top Bar (inside SafeArea)
         Positioned(
-          top: 12,
+          top: topSafePadding + 10,
           left: 12,
           right: 12,
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
             children: [
-              _LiveDistanceHud(
-                holeNumber: widget.holeNumber,
-                holePar: widget.holePar,
-                holeYardage: widget.holeYardage,
-                totalHoles: widget.totalHoles,
-                liveDistanceToGreen: liveDistanceToGreen,
-                teeToGreenDistance: teeToGreenDistance,
-                hasGreenPin: greenPos != null,
-                onPreviousHole: widget.onPreviousHole,
-                onNextHole: widget.onNextHole,
+              SizedBox(
+                height: 52,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    if (widget.onBack != null)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: _CircularGlassButton(
+                          icon: Icons.arrow_back,
+                          tooltip: 'Back',
+                          onPressed: widget.onBack!,
+                        ),
+                      ),
+                    _TopHolePill(
+                      holeNumber: widget.holeNumber,
+                      holePar: widget.holePar,
+                      holeYardage: widget.holeYardage,
+                      onPreviousHole: widget.onPreviousHole,
+                      onNextHole: widget.onNextHole,
+                    ),
+                  ],
+                ),
               ),
               if (_placementMode != _PinPlacementMode.none) ...[
                 const SizedBox(height: 8),
-                _PlacementBanner(
+                _PlacementChip(
                   mode: _placementMode,
                   onCancel: () =>
                       setState(() => _placementMode = _PinPlacementMode.none),
                 ),
               ],
-              if (_gpsStatusMessage != null) ...[
+              if (showGpsChip) ...[
                 const SizedBox(height: 8),
-                _StatusPill(
+                _DismissibleStatusChip(
+                  key: const ValueKey('hole-map-gps-chip'),
                   icon: Icons.location_off,
                   text: _gpsStatusMessage!,
                   accentColor: const Color(0xFFFFB74D),
+                  dismissTooltip: 'Dismiss GPS notice',
+                  onDismiss: () => setState(() => _gpsWarningDismissed = true),
                 ),
               ],
               if (_pinErrorMessage != null) ...[
                 const SizedBox(height: 8),
-                _StatusPill(
+                _DismissibleStatusChip(
                   icon: Icons.error_outline,
                   text: _pinErrorMessage!,
                   accentColor: colorScheme.error,
+                  dismissTooltip: 'Dismiss error',
+                  onDismiss: () => setState(() => _pinErrorMessage = null),
                 ),
               ],
             ],
           ),
         ),
 
-        // Right-side floating pin placement & recenter controls
+        // Bottom-Left Live Yardage Card
         Positioned(
-          right: 12,
-          bottom:
-              widget.controlsBottomPadding ??
-              (widget.bottomOverlay != null ? 92 : 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              _MapControlButton(
-                icon: Icons.flag,
-                label: 'Set Green',
-                isActive: _placementMode == _PinPlacementMode.setGreen,
-                activeColor: const Color(0xFFEF5350),
-                isBusy: _isSavingPin,
-                onPressed: () =>
-                    _togglePlacementMode(_PinPlacementMode.setGreen),
-              ),
-              const SizedBox(height: 8),
-              _MapControlButton(
-                icon: Icons.sports_golf,
-                label: 'Set Tee',
-                isActive: _placementMode == _PinPlacementMode.setTee,
-                activeColor: const Color(0xFF4CAF50),
-                isBusy: _isSavingPin,
-                onPressed: () => _togglePlacementMode(_PinPlacementMode.setTee),
-              ),
-              const SizedBox(height: 8),
-              Material(
-                color: const Color(0xE6141414),
-                shape: const CircleBorder(
-                  side: BorderSide(color: Color(0xFF2E2E2E)),
-                ),
-                elevation: 4,
-                child: IconButton(
-                  tooltip: 'Center map',
-                  icon: Icon(
-                    Icons.my_location,
-                    color: _playerPosition != null
-                        ? const Color(0xFF42A5F5)
-                        : Colors.white70,
-                  ),
-                  onPressed: () => _handleRecenter(pin),
-                ),
-              ),
-            ],
+          left: 12,
+          bottom: widget.bottomHudPadding,
+          child: _LiveYardageCard(
+            liveDistanceToGreen: liveDistanceToGreen,
+            teeToGreenDistance: teeToGreenDistance,
+            hasGreenPin: greenPos != null,
+            onTapSetFlag: greenPos == null
+                ? () => _togglePlacementMode(_PinPlacementMode.setGreen)
+                : null,
           ),
         ),
 
-        // Optional docked bottom overlay
-        if (widget.bottomOverlay != null)
-          Positioned(
-            left: 12,
-            right: 12,
-            bottom: 12,
-            child: widget.bottomOverlay!,
+        // Right-Side Vertical Icon Rail
+        Positioned(
+          right: 12,
+          bottom: widget.bottomHudPadding,
+          child: _RightIconRail(
+            isSetGreenActive: _placementMode == _PinPlacementMode.setGreen,
+            isSetTeeActive: _placementMode == _PinPlacementMode.setTee,
+            hasPlayerGps: _playerPosition != null,
+            isBusy: _isSavingPin,
+            onToggleSetGreen: () =>
+                _togglePlacementMode(_PinPlacementMode.setGreen),
+            onToggleSetTee: () =>
+                _togglePlacementMode(_PinPlacementMode.setTee),
+            onRecenter: () => _handleRecenter(pin),
+            onOpenFullScorecard: widget.onOpenFullScorecard,
           ),
+        ),
       ],
     );
   }
 }
 
-class _LiveDistanceHud extends StatelessWidget {
+class _CircularGlassButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onPressed;
+
+  const _CircularGlassButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xCC121212),
+      shape: const CircleBorder(side: BorderSide(color: Color(0x2EFFFFFF))),
+      elevation: 4,
+      child: IconButton(
+        tooltip: tooltip,
+        icon: Icon(icon, color: Colors.white, size: 20),
+        constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
+        onPressed: onPressed,
+      ),
+    );
+  }
+}
+
+class _TopHolePill extends StatelessWidget {
   final int holeNumber;
   final int holePar;
   final int? holeYardage;
-  final int? totalHoles;
-  final int? liveDistanceToGreen;
-  final int? teeToGreenDistance;
-  final bool hasGreenPin;
   final VoidCallback? onPreviousHole;
   final VoidCallback? onNextHole;
 
-  const _LiveDistanceHud({
+  const _TopHolePill({
     required this.holeNumber,
     required this.holePar,
     required this.holeYardage,
-    required this.totalHoles,
-    required this.liveDistanceToGreen,
-    required this.teeToGreenDistance,
-    required this.hasGreenPin,
     required this.onPreviousHole,
     required this.onNextHole,
   });
 
   @override
   Widget build(BuildContext context) {
-    final String? distanceText;
-    final String subtitleText;
-
-    if (liveDistanceToGreen != null) {
-      distanceText = '$liveDistanceToGreen yds';
-      subtitleText = 'TO GREEN';
-    } else if (teeToGreenDistance != null) {
-      distanceText = '$teeToGreenDistance yds';
-      subtitleText = 'TEE → GREEN';
-    } else if (hasGreenPin) {
-      distanceText = null;
-      subtitleText = 'Waiting for GPS or Tee pin';
-    } else {
-      distanceText = null;
-      subtitleText = 'Tap Set Green to drop flag';
-    }
+    final subtitle = holeYardage != null
+        ? 'Par $holePar • $holeYardage yds'
+        : 'Par $holePar';
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
       decoration: BoxDecoration(
-        color: const Color(0xE60A0A0A),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: const Color(0xFF2E2E2E)),
+        color: const Color(0xD9121212),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: const Color(0x2EFFFFFF)),
         boxShadow: const [
           BoxShadow(
             color: Color(0x66000000),
-            blurRadius: 10,
+            blurRadius: 12,
             offset: Offset(0, 4),
           ),
         ],
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
-          if (onPreviousHole != null || onNextHole != null)
-            IconButton(
-              icon: Icon(
-                Icons.chevron_left,
-                color: onPreviousHole != null ? Colors.white : Colors.white30,
-              ),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              tooltip: 'Previous hole',
-              onPressed: onPreviousHole,
+          IconButton(
+            icon: Icon(
+              Icons.chevron_left,
+              size: 22,
+              color: onPreviousHole != null ? Colors.white : Colors.white30,
             ),
-          Expanded(
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            tooltip: 'Previous hole',
+            onPressed: onPreviousHole,
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  totalHoles != null
-                      ? 'Hole $holeNumber/$totalHoles • Par $holePar'
-                      : 'Hole $holeNumber • Par $holePar',
+                  'Hole $holeNumber',
                   style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
                     color: Colors.white,
+                    height: 1.1,
                   ),
                 ),
-                if (holeYardage != null)
-                  Text(
-                    'Par $holePar • $holeYardage yds',
-                    style: const TextStyle(fontSize: 11, color: Colors.white70),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white70,
+                    height: 1.1,
                   ),
+                ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (distanceText != null)
-                Text(
-                  distanceText,
-                  key: const ValueKey('hole-map-distance-hud'),
-                  style: const TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF4CAF50),
-                    height: 1.05,
-                  ),
-                ),
-              Text(
-                subtitleText,
-                style: TextStyle(
-                  fontSize: distanceText != null ? 10 : 12,
-                  fontWeight: distanceText != null
-                      ? FontWeight.w700
-                      : FontWeight.w500,
-                  letterSpacing: distanceText != null ? 0.8 : 0,
-                  color: Colors.white70,
-                ),
-              ),
-            ],
-          ),
-          if (onPreviousHole != null || onNextHole != null)
-            IconButton(
-              icon: Icon(
-                Icons.chevron_right,
-                color: onNextHole != null ? Colors.white : Colors.white30,
-              ),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              tooltip: 'Next hole',
-              onPressed: onNextHole,
+          IconButton(
+            icon: Icon(
+              Icons.chevron_right,
+              size: 22,
+              color: onNextHole != null ? Colors.white : Colors.white30,
             ),
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            tooltip: 'Next hole',
+            onPressed: onNextHole,
+          ),
         ],
       ),
     );
   }
 }
 
-class _PlacementBanner extends StatelessWidget {
+class _LiveYardageCard extends StatelessWidget {
+  final int? liveDistanceToGreen;
+  final int? teeToGreenDistance;
+  final bool hasGreenPin;
+  final VoidCallback? onTapSetFlag;
+
+  const _LiveYardageCard({
+    required this.liveDistanceToGreen,
+    required this.teeToGreenDistance,
+    required this.hasGreenPin,
+    required this.onTapSetFlag,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final String valueText;
+    final String labelText;
+    final Color labelColor;
+
+    if (liveDistanceToGreen != null) {
+      valueText = '${liveDistanceToGreen}y';
+      labelText = 'TO GREEN';
+      labelColor = const Color(0xFF4CAF50);
+    } else if (teeToGreenDistance != null) {
+      valueText = '${teeToGreenDistance}y';
+      labelText = 'TEE → GREEN';
+      labelColor = Colors.white70;
+    } else if (hasGreenPin) {
+      valueText = '--';
+      labelText = 'NO GPS';
+      labelColor = Colors.white60;
+    } else {
+      valueText = '--';
+      labelText = 'Set Flag';
+      labelColor = Colors.white70;
+    }
+
+    return Material(
+      color: const Color(0xE0101010),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: const BorderSide(color: Color(0x2EFFFFFF)),
+      ),
+      elevation: 6,
+      shadowColor: const Color(0x99000000),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTapSetFlag,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minWidth: 92),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  valueText,
+                  key: const ValueKey('hole-map-distance-hud'),
+                  style: const TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                    height: 1.0,
+                    letterSpacing: -0.5,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!hasGreenPin) ...[
+                      const Icon(
+                        Icons.flag_outlined,
+                        size: 12,
+                        color: Color(0xFFEF5350),
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Text(
+                      labelText,
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.7,
+                        color: labelColor,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _RightIconRail extends StatelessWidget {
+  final bool isSetGreenActive;
+  final bool isSetTeeActive;
+  final bool hasPlayerGps;
+  final bool isBusy;
+  final VoidCallback onToggleSetGreen;
+  final VoidCallback onToggleSetTee;
+  final VoidCallback onRecenter;
+  final VoidCallback? onOpenFullScorecard;
+
+  const _RightIconRail({
+    required this.isSetGreenActive,
+    required this.isSetTeeActive,
+    required this.hasPlayerGps,
+    required this.isBusy,
+    required this.onToggleSetGreen,
+    required this.onToggleSetTee,
+    required this.onRecenter,
+    required this.onOpenFullScorecard,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const ValueKey('hole-map-icon-rail'),
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      decoration: BoxDecoration(
+        color: const Color(0xE0101010),
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: const Color(0x2EFFFFFF)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x73000000),
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _RailIconButton(
+            icon: Icons.flag,
+            tooltip: 'Set Green',
+            isActive: isSetGreenActive,
+            activeColor: const Color(0xFFEF5350),
+            iconColor: const Color(0xFFEF5350),
+            onPressed: isBusy ? null : onToggleSetGreen,
+          ),
+          const _RailDivider(),
+          _RailIconButton(
+            icon: Icons.sports_golf,
+            tooltip: 'Set Tee',
+            isActive: isSetTeeActive,
+            activeColor: const Color(0xFF4CAF50),
+            iconColor: const Color(0xFF4CAF50),
+            onPressed: isBusy ? null : onToggleSetTee,
+          ),
+          const _RailDivider(),
+          _RailIconButton(
+            icon: Icons.my_location,
+            tooltip: 'Center map',
+            iconColor: hasPlayerGps ? const Color(0xFF42A5F5) : Colors.white70,
+            onPressed: onRecenter,
+          ),
+          if (onOpenFullScorecard != null) ...[
+            const _RailDivider(),
+            _RailIconButton(
+              icon: Icons.grid_view_rounded,
+              tooltip: 'Full Scorecard',
+              iconColor: Colors.white,
+              onPressed: onOpenFullScorecard,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _RailDivider extends StatelessWidget {
+  const _RailDivider();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(width: 24, height: 1, color: const Color(0x24FFFFFF));
+  }
+}
+
+class _RailIconButton extends StatelessWidget {
+  final IconData icon;
+  final String tooltip;
+  final bool isActive;
+  final Color? activeColor;
+  final Color iconColor;
+  final VoidCallback? onPressed;
+
+  const _RailIconButton({
+    required this.icon,
+    required this.tooltip,
+    this.isActive = false,
+    this.activeColor,
+    required this.iconColor,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(3),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: isActive ? activeColor : Colors.transparent,
+        ),
+        child: IconButton(
+          tooltip: tooltip,
+          icon: Icon(
+            icon,
+            size: 20,
+            color: isActive ? Colors.white : iconColor,
+          ),
+          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          padding: EdgeInsets.zero,
+          onPressed: onPressed,
+        ),
+      ),
+    );
+  }
+}
+
+class _PlacementChip extends StatelessWidget {
   final _PinPlacementMode mode;
   final VoidCallback onCancel;
 
-  const _PlacementBanner({required this.mode, required this.onCancel});
+  const _PlacementChip({required this.mode, required this.onCancel});
 
   @override
   Widget build(BuildContext context) {
@@ -600,41 +813,37 @@ class _PlacementBanner extends StatelessWidget {
     final accent = isGreen ? const Color(0xFFEF5350) : const Color(0xFF4CAF50);
 
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
       decoration: BoxDecoration(
-        color: const Color(0xEB141414),
-        borderRadius: BorderRadius.circular(12),
+        color: const Color(0xEB121212),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: accent, width: 1.5),
       ),
       child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
             isGreen ? Icons.flag : Icons.sports_golf,
             color: accent,
-            size: 18,
+            size: 16,
           ),
-          const SizedBox(width: 8),
-          Expanded(
+          const SizedBox(width: 6),
+          Flexible(
             child: Text(
               isGreen
-                  ? 'Tap anywhere on the map to place Green pin'
-                  : 'Tap anywhere on the map to place Tee pin',
+                  ? 'Tap map to place Green pin'
+                  : 'Tap map to place Tee pin',
               style: const TextStyle(
-                fontSize: 13,
+                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: Colors.white,
               ),
             ),
           ),
-          TextButton(
-            onPressed: onCancel,
-            style: TextButton.styleFrom(
-              foregroundColor: Colors.white70,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(0, 32),
-              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-            ),
-            child: const Text('Cancel'),
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: onCancel,
+            child: const Icon(Icons.close, size: 16, color: Colors.white70),
           ),
         ],
       ),
@@ -642,95 +851,55 @@ class _PlacementBanner extends StatelessWidget {
   }
 }
 
-class _StatusPill extends StatelessWidget {
+class _DismissibleStatusChip extends StatelessWidget {
   final IconData icon;
   final String text;
   final Color accentColor;
+  final String dismissTooltip;
+  final VoidCallback onDismiss;
 
-  const _StatusPill({
+  const _DismissibleStatusChip({
+    super.key,
     required this.icon,
     required this.text,
     required this.accentColor,
+    required this.dismissTooltip,
+    required this.onDismiss,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xE0141414),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: accentColor.withValues(alpha: 0.6)),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 16, color: accentColor),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              text,
-              style: const TextStyle(fontSize: 12, color: Colors.white),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _MapControlButton extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final bool isActive;
-  final Color activeColor;
-  final bool isBusy;
-  final VoidCallback onPressed;
-
-  const _MapControlButton({
-    required this.icon,
-    required this.label,
-    required this.isActive,
-    required this.activeColor,
-    required this.isBusy,
-    required this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: isActive ? activeColor : const Color(0xE6141414),
-      borderRadius: BorderRadius.circular(24),
-      elevation: 4,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: isBusy ? null : onPressed,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: isActive ? Colors.white : const Color(0xFF2E2E2E),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: isActive ? Colors.white : activeColor,
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 320),
+      child: Container(
+        padding: const EdgeInsets.only(left: 10, right: 4, top: 4, bottom: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xD9121212),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: accentColor.withValues(alpha: 0.55)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: accentColor),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11, color: Colors.white),
               ),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                ),
-              ),
-            ],
-          ),
+            ),
+            IconButton(
+              tooltip: dismissTooltip,
+              icon: const Icon(Icons.close, size: 14, color: Colors.white70),
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              onPressed: onDismiss,
+            ),
+          ],
         ),
       ),
     );
