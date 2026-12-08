@@ -912,4 +912,100 @@ void main() {
       expect(find.byKey(const ValueKey('hole-map-gps-chip')), findsNothing);
     },
   );
+
+  testWidgets(
+    'HoleMapView auto-frames and rotates fairway vertically on load, hole switch, and recenter',
+    (WidgetTester tester) async {
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          // Hole 1: Eastbound fairway (bearing ~90° -> map rotates ~ -90°)
+          CourseHolePin(
+            id: 'pin-east',
+            courseKey: 'rotation links',
+            holeNumber: 1,
+            teeLat: 36.5680,
+            teeLng: -121.9505,
+            greenLat: 36.5680,
+            greenLng: -121.9475,
+          ),
+          // Hole 2: Southbound fairway (bearing 180° -> map rotates 180°)
+          CourseHolePin(
+            id: 'pin-south',
+            courseKey: 'rotation links',
+            holeNumber: 2,
+            teeLat: 36.5710,
+            teeLng: -121.9490,
+            greenLat: 36.5685,
+            greenLng: -121.9490,
+          ),
+        ],
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5675, longitude: -121.9475),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Rotation Links');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      // Hole 1 (Eastbound): rotated so Green marker is vertically above Tee marker.
+      final h1GreenCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      final h1TeeCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-tee-marker')),
+      );
+      expect(h1GreenCenter.dy, lessThan(h1TeeCenter.dy));
+
+      // Switch to Hole 2 (Southbound) -> animates smoothly so Green is still vertically above Tee.
+      await tester.tap(find.byTooltip('Next hole'));
+      await tester.pumpAndSettle();
+      expect(find.text('Hole 2'), findsOneWidget);
+
+      final h2GreenCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      final h2TeeCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-tee-marker')),
+      );
+      expect(h2GreenCenter.dy, lessThan(h2TeeCenter.dy));
+
+      // Tapping right-rail crosshair recenter frames player -> green cleanly.
+      await tester.tap(find.byTooltip('Center map'));
+      await tester.pumpAndSettle();
+      final recenteredGreen = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      final recenteredPlayer = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-player-marker')),
+      );
+      expect(recenteredGreen.dy, lessThan(recenteredPlayer.dy));
+    },
+  );
 }
