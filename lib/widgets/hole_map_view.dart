@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -8,11 +10,13 @@ import 'package:latlong2/latlong.dart';
 import '../models/course_hole_pin.dart';
 import '../providers/hole_pins_provider.dart';
 import '../services/location_service.dart';
+import '../utils/hole_map_geometry.dart';
 
 const String esriWorldImageryUrlTemplate =
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 
 const LatLng _defaultMapCenter = LatLng(36.5685, -121.9490);
+const Duration _cameraAnimationDuration = Duration(milliseconds: 420);
 
 /// Optional override for the [TileProvider] used by [HoleMapView].
 ///
@@ -56,9 +60,11 @@ class HoleMapView extends ConsumerStatefulWidget {
   ConsumerState<HoleMapView> createState() => _HoleMapViewState();
 }
 
-class _HoleMapViewState extends ConsumerState<HoleMapView> {
+class _HoleMapViewState extends ConsumerState<HoleMapView>
+    with TickerProviderStateMixin {
   final MapController _mapController = MapController();
   StreamSubscription<GpsCoordinate>? _positionSubscription;
+  AnimationController? _cameraAnimationController;
 
   LatLng? _playerPosition;
   String? _gpsStatusMessage;
@@ -93,7 +99,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
             holeNumber: widget.holeNumber,
           )),
         );
-        _centerMapIfPossible(pin);
+        _frameHole(pin, animate: true);
       });
     }
   }
@@ -101,8 +107,18 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
   @override
   void dispose() {
     _positionSubscription?.cancel();
+    _stopCameraAnimation();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _stopCameraAnimation() {
+    final controller = _cameraAnimationController;
+    if (controller != null) {
+      controller.stop();
+      controller.dispose();
+      _cameraAnimationController = null;
+    }
   }
 
   void _startGpsStream() {
@@ -119,16 +135,19 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
             _gpsStatusMessage = null;
             _gpsWarningDismissed = false;
           });
-          if (isFirstFix && !_hasCenteredForCurrentHole && _isMapReady) {
+          if (isFirstFix && _isMapReady) {
             final pin = ref.read(
               holePinProvider((
                 courseKey: widget.courseKey,
                 holeNumber: widget.holeNumber,
               )),
             );
-            if (pin == null || (!pin.hasGreen && !pin.hasTee)) {
-              _moveCamera(nextPos, zoom: 17.5);
-              _hasCenteredForCurrentHole = true;
+            // Frame once GPS arrives if we haven't framed yet, or if green is
+            // set without a tee pin so we can now align player -> green.
+            final canAlignPlayerToGreen =
+                pin != null && pin.hasGreen && !pin.hasTee;
+            if (!_hasCenteredForCurrentHole || canAlignPlayerToGreen) {
+              _frameHole(pin, animate: true);
             }
           }
         },
@@ -147,51 +166,152 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
     }
   }
 
-  LatLng _resolveInitialCenter(CourseHolePin? pin) {
-    if (pin?.greenPosition != null && pin?.teePosition != null) {
-      return LatLng(
-        (pin!.greenLat! + pin.teeLat!) / 2,
-        (pin.greenLng! + pin.teeLng!) / 2,
-      );
-    }
-    if (pin?.greenPosition != null) return pin!.greenPosition!;
-    if (pin?.teePosition != null) return pin!.teePosition!;
-    if (_playerPosition != null) return _playerPosition!;
+  LatLng _resolveFallbackCenter() {
     if (widget.fallbackLatitude != null && widget.fallbackLongitude != null) {
       return LatLng(widget.fallbackLatitude!, widget.fallbackLongitude!);
     }
     return _defaultMapCenter;
   }
 
-  void _moveCamera(LatLng target, {double zoom = 17.0}) {
+  EdgeInsets _buildCameraFitPadding() {
+    final mediaPadding = MediaQuery.paddingOf(context);
+    return EdgeInsets.only(
+      top: math.max(100.0, mediaPadding.top + 88.0),
+      bottom: math.max(120.0, widget.bottomHudPadding + 40.0),
+      left: 40.0,
+      right: 60.0,
+    );
+  }
+
+  HoleCameraPlan _resolvePlan(
+    CourseHolePin? pin, {
+    bool preferPlayerOrigin = false,
+  }) {
+    return resolveHoleCameraPlan(
+      pin: pin,
+      playerPosition: _playerPosition,
+      fallbackCenter: _resolveFallbackCenter(),
+      preferPlayerOrigin: preferPlayerOrigin,
+    );
+  }
+
+  void _frameHole(
+    CourseHolePin? pin, {
+    required bool animate,
+    bool preferPlayerOrigin = false,
+  }) {
     if (!_isMapReady) return;
+    final plan = _resolvePlan(pin, preferPlayerOrigin: preferPlayerOrigin);
+    _applyCameraPlan(plan, animate: animate);
+    if (pin != null && (pin.hasGreen || pin.hasTee)) {
+      _hasCenteredForCurrentHole = true;
+    } else if (_playerPosition != null) {
+      _hasCenteredForCurrentHole = true;
+    }
+  }
+
+  void _applyCameraPlan(HoleCameraPlan plan, {required bool animate}) {
+    if (!_isMapReady) return;
+    _stopCameraAnimation();
+
     try {
-      _mapController.move(target, zoom);
+      final currentCamera = _mapController.camera;
+      final CameraFit? cameraFit = plan.bounds != null
+          ? CameraFit.bounds(
+              bounds: plan.bounds!,
+              padding: _buildCameraFitPadding(),
+              maxZoom: 18.5,
+              minZoom: 14.0,
+            )
+          : null;
+
+      if (!animate) {
+        if (cameraFit != null) {
+          _mapController.rotate(plan.rotationDegrees);
+          _mapController.fitCamera(cameraFit);
+        } else {
+          _mapController.moveAndRotate(
+            plan.center,
+            plan.zoom,
+            plan.rotationDegrees,
+          );
+        }
+        return;
+      }
+
+      final targetCamera = cameraFit != null
+          ? cameraFit.fit(currentCamera.withRotation(plan.rotationDegrees))
+          : currentCamera.withPosition(center: plan.center, zoom: plan.zoom);
+      final targetCenter = targetCamera.center;
+      final targetZoom = targetCamera.zoom;
+      final startCenter = currentCamera.center;
+      final startZoom = currentCamera.zoom;
+      final startRotation = currentCamera.rotation;
+      final rotationDelta = shortestAngleDeltaDegrees(
+        startRotation,
+        plan.rotationDegrees,
+      );
+
+      final controller = AnimationController(
+        duration: _cameraAnimationDuration,
+        vsync: this,
+      );
+      _cameraAnimationController = controller;
+
+      final curve = CurvedAnimation(
+        parent: controller,
+        curve: Curves.easeInOutCubic,
+      );
+
+      controller.addListener(() {
+        if (!mounted || !_isMapReady) return;
+        final t = curve.value;
+        final lat = lerpDouble(startCenter.latitude, targetCenter.latitude, t)!;
+        final lng = lerpDouble(
+          startCenter.longitude,
+          targetCenter.longitude,
+          t,
+        )!;
+        final zoom = lerpDouble(startZoom, targetZoom, t)!;
+        final rotation = normalizeRotationDegrees(
+          startRotation + rotationDelta * t,
+        );
+        try {
+          _mapController.moveAndRotate(LatLng(lat, lng), zoom, rotation);
+        } catch (_) {
+          // Ignore if controller detaches during teardown.
+        }
+      });
+
+      controller.addStatusListener((status) {
+        if (status == AnimationStatus.completed ||
+            status == AnimationStatus.dismissed) {
+          if (status == AnimationStatus.completed &&
+              mounted &&
+              _isMapReady &&
+              cameraFit != null) {
+            try {
+              _mapController.rotate(plan.rotationDegrees);
+              _mapController.fitCamera(cameraFit);
+            } catch (_) {
+              // Ignore if controller detaches during teardown.
+            }
+          }
+          if (_cameraAnimationController == controller) {
+            _cameraAnimationController = null;
+            controller.dispose();
+          }
+        }
+      });
+
+      controller.forward();
     } catch (_) {
       // Ignore if controller is not attached yet.
     }
   }
 
-  void _centerMapIfPossible(CourseHolePin? pin) {
-    if (!_isMapReady) return;
-    if (pin != null && (pin.hasGreen || pin.hasTee)) {
-      _moveCamera(_resolveInitialCenter(pin), zoom: 17.0);
-      _hasCenteredForCurrentHole = true;
-    } else if (_playerPosition != null) {
-      _moveCamera(_playerPosition!, zoom: 17.5);
-      _hasCenteredForCurrentHole = true;
-    }
-  }
-
   void _handleRecenter(CourseHolePin? pin) {
-    final target =
-        _playerPosition ??
-        pin?.greenPosition ??
-        pin?.teePosition ??
-        (widget.fallbackLatitude != null && widget.fallbackLongitude != null
-            ? LatLng(widget.fallbackLatitude!, widget.fallbackLongitude!)
-            : _defaultMapCenter);
-    _moveCamera(target, zoom: 17.5);
+    _frameHole(pin, animate: true, preferPlayerOrigin: true);
   }
 
   Future<void> _handleMapTap(TapPosition tapPosition, LatLng latLng) async {
@@ -208,20 +328,22 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
       final notifier = ref.read(
         courseHolePinsProvider(widget.courseKey).notifier,
       );
+      final CourseHolePin savedPin;
       if (mode == _PinPlacementMode.setGreen) {
-        await notifier.setGreenPin(
+        savedPin = await notifier.setGreenPin(
           holeNumber: widget.holeNumber,
           lat: latLng.latitude,
           lng: latLng.longitude,
         );
       } else {
-        await notifier.setTeePin(
+        savedPin = await notifier.setTeePin(
           holeNumber: widget.holeNumber,
           lat: latLng.latitude,
           lng: latLng.longitude,
         );
       }
-      _hasCenteredForCurrentHole = true;
+      if (!mounted) return;
+      _frameHole(savedPin, animate: true);
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -248,14 +370,14 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
     final pin = pinsAsync.value?[widget.holeNumber];
     final tileProvider = ref.watch(holeMapTileProviderProvider);
 
-    // Center once when saved pins finish loading for the current hole.
+    // Frame smoothly once saved pins finish loading for the current hole.
     ref.listen<AsyncValue<Map<int, CourseHolePin>>>(
       courseHolePinsProvider(widget.courseKey),
       (previous, next) {
         if (!_hasCenteredForCurrentHole && _isMapReady) {
           final loadedPin = next.value?[widget.holeNumber];
           if (loadedPin != null && (loadedPin.hasGreen || loadedPin.hasTee)) {
-            _centerMapIfPossible(loadedPin);
+            _frameHole(loadedPin, animate: true);
           }
         }
       },
@@ -264,6 +386,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
     final teePos = pin?.teePosition;
     final greenPos = pin?.greenPosition;
     final lineOrigin = _playerPosition ?? teePos;
+    final initialPlan = _resolvePlan(pin);
 
     final int? liveDistanceToGreen =
         (_playerPosition != null && greenPos != null)
@@ -278,6 +401,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
           point: teePos,
           width: 40,
           height: 40,
+          rotate: true,
           child: const IgnorePointer(child: _TeePinMarker()),
         ),
       if (greenPos != null)
@@ -287,6 +411,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
           width: 44,
           height: 44,
           alignment: Alignment.topCenter,
+          rotate: true,
           child: const IgnorePointer(child: _GreenPinMarker()),
         ),
       if (_playerPosition != null)
@@ -326,13 +451,20 @@ class _HoleMapViewState extends ConsumerState<HoleMapView> {
           child: FlutterMap(
             mapController: _mapController,
             options: MapOptions(
-              initialCenter: _resolveInitialCenter(pin),
-              initialZoom: 17.0,
+              initialCenter: initialPlan.center,
+              initialZoom: initialPlan.zoom,
+              initialRotation: initialPlan.rotationDegrees,
               minZoom: 3.0,
               maxZoom: 19.0,
               onMapReady: () {
                 _isMapReady = true;
-                _centerMapIfPossible(pin);
+                final currentPin = ref.read(
+                  holePinProvider((
+                    courseKey: widget.courseKey,
+                    holeNumber: widget.holeNumber,
+                  )),
+                );
+                _frameHole(currentPin, animate: false);
               },
               onTap: _handleMapTap,
             ),
