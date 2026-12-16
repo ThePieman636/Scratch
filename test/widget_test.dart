@@ -15,6 +15,7 @@ import 'package:scratch/models/course_hole_pin.dart';
 import 'package:scratch/models/hole.dart';
 import 'package:scratch/models/round.dart';
 import 'package:scratch/services/course_api_service.dart';
+import 'package:scratch/services/location_course_search_service.dart';
 import 'package:scratch/services/location_service.dart';
 import 'package:scratch/widgets/hole_map_view.dart';
 
@@ -1006,6 +1007,158 @@ void main() {
         find.byKey(const ValueKey('hole-map-player-marker')),
       );
       expect(recenteredGreen.dy, lessThan(recenteredPlayer.dy));
+    },
+  );
+
+  testWidgets(
+    'NewRoundScreen supports Course Name / Location toggle, Near Me GPS, Statewide chip, and fallback OSM course launch',
+    (WidgetTester tester) async {
+      var overpassCalls = 0;
+      final osmClient = MockClient((request) async {
+        if (request.url.host == 'nominatim.openstreetmap.org') {
+          return http.Response(
+            jsonEncode([
+              {
+                'display_name': 'Springfield, Missouri, USA',
+                'lat': '37.2090',
+                'lon': '-93.2923',
+                'address': {'state': 'Missouri', 'ISO3166-2-lvl4': 'US-MO'},
+              },
+            ]),
+            200,
+          );
+        }
+        overpassCalls++;
+        return http.Response(
+          jsonEncode({
+            'elements': [
+              {
+                'type': 'way',
+                'id': 501,
+                'center': {'lat': 37.1300, 'lon': -93.3300},
+                'tags': {
+                  'leisure': 'golf_course',
+                  'name': 'Rivercut Golf Course',
+                  'addr:city': 'Springfield',
+                  'addr:state': 'MO',
+                },
+              },
+              {
+                'type': 'node',
+                'id': 502,
+                'lat': 37.2200,
+                'lon': -93.2900,
+                'tags': {
+                  'leisure': 'golf_course',
+                  'name': 'Horton Smith Golf Course',
+                  'addr:city': 'Springfield',
+                  'addr:state': 'MO',
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      // Simulate rate-limited CourseApiService to verify smooth OSM fallback.
+      final rateLimitedCourseApi = CourseApiService(
+        client: MockClient((_) async => http.Response('Rate limited', 429)),
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 37.2090, longitude: -93.2923),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+            courseApiServiceProvider.overrideWithValue(rateLimitedCourseApi),
+            locationCourseSearchServiceProvider.overrideWithValue(
+              LocationCourseSearchService(client: osmClient),
+            ),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+
+      // Course Name / Location toggle renders cleanly.
+      expect(find.text('Course Name'), findsOneWidget);
+      expect(find.text('Location'), findsOneWidget);
+
+      // Switch to Location mode.
+      await tester.tap(find.text('Location'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Near Me'), findsOneWidget);
+      expect(find.text('15 mi'), findsOneWidget);
+      expect(find.text('30 mi'), findsOneWidget);
+      expect(find.text('50 mi'), findsOneWidget);
+      expect(find.text('Statewide'), findsNothing);
+
+      // Entering a US state dynamically reveals the Statewide option.
+      await tester.enterText(
+        find.byKey(const ValueKey('location-search-field')),
+        'Missouri',
+      );
+      await tester.pump();
+      expect(find.text('Statewide'), findsOneWidget);
+
+      // Search a US city/state and verify nearest-first results.
+      await tester.enterText(
+        find.byKey(const ValueKey('location-search-field')),
+        'Springfield, MO',
+      );
+      await tester.pump();
+      expect(find.text('Statewide'), findsNothing);
+
+      await tester.tap(find.text('Search'));
+      await tester.pumpAndSettle();
+
+      expect(overpassCalls, 1);
+      expect(find.text('Horton Smith Golf Course'), findsOneWidget);
+      expect(find.text('Rivercut Golf Course'), findsOneWidget);
+
+      // Tapping Near Me reuses cached coordinate results for same location/radius.
+      await tester.tap(find.text('Near Me'));
+      await tester.pumpAndSettle();
+      expect(overpassCalls, 1);
+      expect(find.text('Horton Smith Golf Course'), findsOneWidget);
+
+      // Select Rivercut -> rate-limited API smoothly falls back to OSM course + lat/lng.
+      await tester.tap(find.text('Rivercut Golf Course'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rivercut Golf Course'), findsOneWidget);
+      expect(find.textContaining('rate-limited'), findsOneWidget);
+
+      // Start standard 9-hole round and confirm satellite map centers on OSM lat/lng.
+      await tester.tap(find.text('9 Holes'));
+      await tester.pump();
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      final mapWidget = tester.widget<HoleMapView>(find.byType(HoleMapView));
+      expect(mapWidget.fallbackLatitude, closeTo(37.1300, 1e-4));
+      expect(mapWidget.fallbackLongitude, closeTo(-93.3300, 1e-4));
+      expect(mapWidget.totalHoles, 9);
     },
   );
 }

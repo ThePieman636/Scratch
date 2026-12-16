@@ -4,9 +4,13 @@ import '../models/course.dart';
 import '../models/round.dart';
 import '../providers/round_provider.dart';
 import '../services/course_api_service.dart';
+import '../services/location_course_search_service.dart';
+import '../services/location_service.dart';
 import 'scorecard_screen.dart';
 
 enum _NewRoundMode { search, custom }
+
+enum _CourseSearchMode { courseName, location }
 
 class NewRoundScreen extends ConsumerStatefulWidget {
   const NewRoundScreen({super.key});
@@ -18,25 +22,59 @@ class NewRoundScreen extends ConsumerStatefulWidget {
 class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
   final _customFormKey = GlobalKey<FormState>();
   final _searchController = TextEditingController();
+  final _locationController = TextEditingController();
   final _customCourseController = TextEditingController();
 
   _NewRoundMode _mode = _NewRoundMode.search;
+  _CourseSearchMode _searchMode = _CourseSearchMode.courseName;
   RoundLength _selectedLength = RoundLength.eighteen;
 
+  // Course Name search state
   bool _isSearching = false;
   bool _hasSearched = false;
   String? _searchError;
   List<CourseSummary> _searchResults = const [];
 
+  // Location search state
+  SearchRadiusOption _selectedRadius = SearchRadiusOption.miles15;
+  bool _isSearchingLocation = false;
+  bool _hasSearchedLocation = false;
+  bool _isStateInput = false;
+  String? _locationError;
+  String? _resolvedLocationHeader;
+  GpsCoordinate? _lastNearMeCoords;
+  List<NearbyGolfCourse> _locationResults = const [];
+
+  // Selected course state (shared across Course Name & Location search)
   bool _isLoadingCourse = false;
   Course? _selectedCourse;
   TeeBox? _selectedTee;
+  String? _selectedCourseNotice;
+
+  @override
+  void initState() {
+    super.initState();
+    _locationController.addListener(_onLocationInputChanged);
+  }
 
   @override
   void dispose() {
+    _locationController.removeListener(_onLocationInputChanged);
     _searchController.dispose();
+    _locationController.dispose();
     _customCourseController.dispose();
     super.dispose();
+  }
+
+  void _onLocationInputChanged() {
+    final isState = matchUsStateQuery(_locationController.text) != null;
+    if (isState == _isStateInput) return;
+    setState(() {
+      _isStateInput = isState;
+      if (!isState && _selectedRadius == SearchRadiusOption.statewide) {
+        _selectedRadius = SearchRadiusOption.miles30;
+      }
+    });
   }
 
   Future<void> _performSearch() async {
@@ -54,6 +92,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       _searchError = null;
       _selectedCourse = null;
       _selectedTee = null;
+      _selectedCourseNotice = null;
     });
 
     try {
@@ -82,10 +121,164 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
     }
   }
 
+  Future<void> _performLocationSearch({
+    SearchRadiusOption? radiusOverride,
+  }) async {
+    final query = _locationController.text.trim();
+    if (query.isEmpty) {
+      setState(() {
+        _locationError = 'Enter a US city, state, or ZIP code, or tap Near Me.';
+      });
+      return;
+    }
+
+    final isStateQuery = matchUsStateQuery(query) != null;
+    var effectiveRadius = radiusOverride ?? _selectedRadius;
+    if (isStateQuery && radiusOverride == null) {
+      effectiveRadius = SearchRadiusOption.statewide;
+    } else if (!isStateQuery &&
+        effectiveRadius == SearchRadiusOption.statewide) {
+      effectiveRadius = SearchRadiusOption.miles30;
+    }
+
+    setState(() {
+      _isStateInput = isStateQuery;
+      _selectedRadius = effectiveRadius;
+      _isSearchingLocation = true;
+      _hasSearchedLocation = true;
+      _locationError = null;
+      _lastNearMeCoords = null;
+      _selectedCourse = null;
+      _selectedTee = null;
+      _selectedCourseNotice = null;
+    });
+
+    try {
+      final result = await ref
+          .read(locationCourseSearchServiceProvider)
+          .searchByLocationQuery(query: query, radius: effectiveRadius);
+      if (!mounted) return;
+
+      final resolvedName = result.resolvedLocation?.displayName;
+      final headerPrefix = result.isStatewide
+          ? 'Courses in ${result.resolvedLocation?.stateName ?? query}'
+          : 'Within ${effectiveRadius.label} of ${resolvedName != null && resolvedName.isNotEmpty ? resolvedName : query}';
+
+      setState(() {
+        _locationResults = result.courses;
+        _resolvedLocationHeader = headerPrefix;
+        _isStateInput =
+            isStateQuery || (result.resolvedLocation?.isState ?? false);
+        _isSearchingLocation = false;
+      });
+    } on LocationCourseSearchException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _locationResults = const [];
+        _resolvedLocationHeader = null;
+        _locationError = error.message;
+        _isSearchingLocation = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _locationResults = const [];
+        _resolvedLocationHeader = null;
+        _locationError =
+            'Could not search courses by location right now. Try Course Name or Custom Course.';
+        _isSearchingLocation = false;
+      });
+    }
+  }
+
+  Future<void> _performNearMeSearch({
+    SearchRadiusOption? radiusOverride,
+    bool reuseCachedCoords = false,
+  }) async {
+    var effectiveRadius = radiusOverride ?? _selectedRadius;
+    if (effectiveRadius == SearchRadiusOption.statewide) {
+      effectiveRadius = SearchRadiusOption.miles15;
+    }
+
+    setState(() {
+      _selectedRadius = effectiveRadius;
+      _isSearchingLocation = true;
+      _hasSearchedLocation = true;
+      _locationError = null;
+      _selectedCourse = null;
+      _selectedTee = null;
+      _selectedCourseNotice = null;
+    });
+
+    try {
+      final coords = (reuseCachedCoords && _lastNearMeCoords != null)
+          ? _lastNearMeCoords!
+          : await ref.read(locationServiceProvider).getCurrentPosition();
+
+      final result = await ref
+          .read(locationCourseSearchServiceProvider)
+          .searchNearCoordinates(
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            radiusMiles: effectiveRadius.miles ?? 15,
+          );
+      if (!mounted) return;
+
+      setState(() {
+        _lastNearMeCoords = coords;
+        _locationResults = result.courses;
+        _resolvedLocationHeader =
+            'Within ${effectiveRadius.label} of your location';
+        _isSearchingLocation = false;
+      });
+    } on LocationException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _locationResults = const [];
+        _resolvedLocationHeader = null;
+        _locationError = error.message;
+        _isSearchingLocation = false;
+      });
+    } on LocationCourseSearchException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _locationResults = const [];
+        _resolvedLocationHeader = null;
+        _locationError = error.message;
+        _isSearchingLocation = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _locationResults = const [];
+        _resolvedLocationHeader = null;
+        _locationError =
+            'Could not find courses near you right now. Try searching a city or ZIP.';
+        _isSearchingLocation = false;
+      });
+    }
+  }
+
+  void _selectRadius(SearchRadiusOption radius) {
+    if (_selectedRadius == radius) return;
+    setState(() {
+      _selectedRadius = radius;
+    });
+
+    if (!_hasSearchedLocation || _isSearchingLocation) return;
+
+    if (_lastNearMeCoords != null && radius != SearchRadiusOption.statewide) {
+      _performNearMeSearch(radiusOverride: radius, reuseCachedCoords: true);
+    } else if (_locationController.text.trim().isNotEmpty) {
+      _performLocationSearch(radiusOverride: radius);
+    }
+  }
+
   Future<void> _selectCourse(CourseSummary summary) async {
     setState(() {
       _isLoadingCourse = true;
       _searchError = null;
+      _selectedCourseNotice = null;
     });
 
     try {
@@ -119,6 +312,35 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
     }
   }
 
+  Future<void> _selectNearbyCourse(NearbyGolfCourse nearby) async {
+    setState(() {
+      _isLoadingCourse = true;
+      _locationError = null;
+      _selectedCourseNotice = null;
+    });
+
+    final hydrated = await ref
+        .read(locationCourseSearchServiceProvider)
+        .hydrateNearbyCourse(
+          nearby: nearby,
+          courseApiService: ref.read(courseApiServiceProvider),
+        );
+    if (!mounted) return;
+
+    final course = hydrated.course;
+    final defaultTee = course.allTees.isNotEmpty ? course.allTees.first : null;
+
+    setState(() {
+      _selectedCourse = course;
+      _selectedTee = defaultTee;
+      _selectedCourseNotice = hydrated.fallbackNotice;
+      if (defaultTee != null && defaultTee.holes.length <= 9) {
+        _selectedLength = RoundLength.nine;
+      }
+      _isLoadingCourse = false;
+    });
+  }
+
   void _selectTee(TeeBox tee) {
     setState(() {
       _selectedTee = tee;
@@ -129,9 +351,11 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
   }
 
   void _switchToCustomMode() {
-    if (_customCourseController.text.trim().isEmpty &&
-        _searchController.text.trim().isNotEmpty) {
-      _customCourseController.text = _searchController.text.trim();
+    if (_customCourseController.text.trim().isEmpty) {
+      if (_searchMode == _CourseSearchMode.courseName &&
+          _searchController.text.trim().isNotEmpty) {
+        _customCourseController.text = _searchController.text.trim();
+      }
     }
     setState(() {
       _mode = _NewRoundMode.custom;
@@ -212,7 +436,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                   });
                 },
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
               Expanded(
                 child: _mode == _NewRoundMode.custom
                     ? _buildCustomCourseForm(colorScheme)
@@ -287,6 +511,40 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        SegmentedButton<_CourseSearchMode>(
+          segments: const [
+            ButtonSegment<_CourseSearchMode>(
+              value: _CourseSearchMode.courseName,
+              icon: Icon(Icons.golf_course),
+              label: Text('Course Name'),
+            ),
+            ButtonSegment<_CourseSearchMode>(
+              value: _CourseSearchMode.location,
+              icon: Icon(Icons.location_on_outlined),
+              label: Text('Location'),
+            ),
+          ],
+          selected: {_searchMode},
+          onSelectionChanged: (selection) {
+            setState(() {
+              _searchMode = selection.first;
+            });
+          },
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: _searchMode == _CourseSearchMode.courseName
+              ? _buildCourseNameSearchTab(colorScheme)
+              : _buildLocationSearchTab(colorScheme),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildCourseNameSearchTab(ColorScheme colorScheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -319,33 +577,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         ),
         const SizedBox(height: 16),
         if (_searchError != null) ...[
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: colorScheme.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: colorScheme.error),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  _searchError!,
-                  style: TextStyle(color: colorScheme.error, fontSize: 14),
-                ),
-                const SizedBox(height: 8),
-                TextButton(
-                  onPressed: _switchToCustomMode,
-                  style: TextButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: const Text('Enter a custom course instead'),
-                ),
-              ],
-            ),
-          ),
+          _buildErrorCard(colorScheme, _searchError!),
           const SizedBox(height: 12),
         ],
         Expanded(
@@ -354,7 +586,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
               : !_hasSearched
               ? Center(
                   child: Text(
-                    'Search for a course to pre-fill hole pars and yardages, or switch to Custom Course.',
+                    'Search for a course to pre-fill hole pars and yardages, or switch to Location or Custom Course.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       color: colorScheme.secondary,
@@ -426,6 +658,229 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
     );
   }
 
+  Widget _buildLocationSearchTab(ColorScheme colorScheme) {
+    final radiusOptions = <SearchRadiusOption>[
+      SearchRadiusOption.miles15,
+      SearchRadiusOption.miles30,
+      SearchRadiusOption.miles50,
+      if (_isStateInput) SearchRadiusOption.statewide,
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('location-search-field'),
+                controller: _locationController,
+                textCapitalization: TextCapitalization.words,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _performLocationSearch(),
+                decoration: _inputDecoration(
+                  colorScheme,
+                  hintText: 'City, State, or ZIP (e.g. Springfield, MO)',
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            ElevatedButton(
+              onPressed: _isSearchingLocation ? null : _performLocationSearch,
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colorScheme.primary,
+                foregroundColor: colorScheme.onPrimary,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 18,
+                ),
+              ),
+              child: const Text('Search'),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            OutlinedButton.icon(
+              onPressed: _isSearchingLocation ? null : _performNearMeSearch,
+              icon: const Icon(Icons.my_location, size: 18),
+              label: const Text('Near Me'),
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+            ),
+            ...radiusOptions.map(
+              (option) => ChoiceChip(
+                label: Text(option.label),
+                selected: _selectedRadius == option,
+                onSelected: _isSearchingLocation
+                    ? null
+                    : (_) => _selectRadius(option),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (_locationError != null) ...[
+          _buildErrorCard(colorScheme, _locationError!),
+          const SizedBox(height: 12),
+        ],
+        if (_resolvedLocationHeader != null &&
+            !_isSearchingLocation &&
+            !_isLoadingCourse &&
+            _locationResults.isNotEmpty) ...[
+          Text(
+            '$_resolvedLocationHeader • ${_locationResults.length} ${_locationResults.length == 1 ? 'course' : 'courses'}',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: colorScheme.secondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        Expanded(
+          child: _isSearchingLocation || _isLoadingCourse
+              ? const Center(child: CircularProgressIndicator())
+              : !_hasSearchedLocation
+              ? Center(
+                  child: Text(
+                    'Search any US city, state, or ZIP code, or tap Near Me to discover nearby golf courses.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: colorScheme.secondary,
+                      fontSize: 14,
+                    ),
+                  ),
+                )
+              : _locationResults.isEmpty
+              ? Center(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'No golf courses found in this area.',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Try a wider radius or enter a custom course.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colorScheme.secondary,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      TextButton(
+                        onPressed: _switchToCustomMode,
+                        child: const Text('Use Custom Course'),
+                      ),
+                    ],
+                  ),
+                )
+              : ListView.separated(
+                  itemCount: _locationResults.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (context, index) {
+                    final course = _locationResults[index];
+                    final locationLabel = course.locationLabel;
+                    final distanceLabel = course.formattedDistance;
+                    return Material(
+                      color: colorScheme.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        side: BorderSide(color: colorScheme.outline),
+                      ),
+                      child: ListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        title: Text(
+                          course.name,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w600,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                        subtitle: locationLabel != null
+                            ? Text(
+                                locationLabel,
+                                style: TextStyle(color: colorScheme.secondary),
+                              )
+                            : null,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (distanceLabel != null)
+                              Text(
+                                distanceLabel,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: colorScheme.primary,
+                                ),
+                              ),
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.chevron_right,
+                              color: colorScheme.secondary,
+                            ),
+                          ],
+                        ),
+                        onTap: () => _selectNearbyCourse(course),
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildErrorCard(ColorScheme colorScheme, String message) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: colorScheme.error),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            message,
+            style: TextStyle(color: colorScheme.error, fontSize: 14),
+          ),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: _switchToCustomMode,
+            style: TextButton.styleFrom(
+              padding: EdgeInsets.zero,
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Enter a custom course instead'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildSelectedCourseDetails(ColorScheme colorScheme, Course course) {
     final tees = course.allTees;
     final hasBothGenders =
@@ -476,6 +931,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                     setState(() {
                       _selectedCourse = null;
                       _selectedTee = null;
+                      _selectedCourseNotice = null;
                     });
                   },
                   child: const Text('Change'),
@@ -495,7 +951,8 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
           const SizedBox(height: 8),
           if (tees.isEmpty)
             Text(
-              'No tee box data available. Default pars will be used.',
+              _selectedCourseNotice ??
+                  'No tee box data available. Default pars will be used.',
               style: TextStyle(color: colorScheme.secondary, fontSize: 14),
             )
           else
