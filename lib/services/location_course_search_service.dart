@@ -243,6 +243,22 @@ class HydratedCourseResult {
   });
 }
 
+enum UnifiedCourseSearchSource { courseApi, location }
+
+class UnifiedCourseSearchResult {
+  final UnifiedCourseSearchSource source;
+  final List<CourseSummary> apiCourses;
+  final LocationCourseSearchResult? locationResult;
+  final bool fellBackToLocation;
+
+  const UnifiedCourseSearchResult({
+    required this.source,
+    this.apiCourses = const [],
+    this.locationResult,
+    this.fellBackToLocation = false,
+  });
+}
+
 class UsStateMatch {
   final String code;
   final String name;
@@ -323,6 +339,69 @@ UsStateMatch? matchUsStateQuery(String input) {
     }
   }
   return null;
+}
+
+final RegExp _usZipCodeRegex = RegExp(r'^\d{5}(?:-\d{4})?$');
+final RegExp _trailingZipRegex = RegExp(r'\s+\d{5}(?:-\d{4})?$');
+final RegExp _hasLetterRegex = RegExp(r'[A-Za-z]');
+const Set<String> _usCountryTokens = {
+  'us',
+  'usa',
+  'united states',
+  'united states of america',
+};
+
+/// Returns `true` when [query] strongly resembles a US geographic location
+/// rather than a golf course name:
+/// - 5-digit or ZIP+4 US postal codes (e.g., `"65804"`, `"65804-1234"`)
+/// - Full US state names or 2-letter postal abbreviations (e.g., `"Missouri"`, `"MO"`)
+/// - `City, ST` / `City, State` / `City, ST ZIP` formats (e.g., `"Springfield, MO"`,
+///   `"Dallas, Texas"`, `"Springfield, MO 65804"`)
+///
+/// Unqualified terms such as `"Pinehurst"` or bare city names like
+/// `"Springfield"` return `false` so course-name lookup runs first with
+/// automatic fallback to location search when zero course matches are found.
+bool isLikelyLocationQuery(String query) {
+  final normalized = query.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (normalized.isEmpty) return false;
+
+  if (_usZipCodeRegex.hasMatch(normalized)) {
+    return true;
+  }
+
+  if (matchUsStateQuery(normalized) != null) {
+    return true;
+  }
+
+  if (!normalized.contains(',')) {
+    return false;
+  }
+
+  final parts = normalized
+      .split(',')
+      .map((part) => part.trim())
+      .where((part) => part.isNotEmpty)
+      .toList();
+  if (parts.length < 2) return false;
+
+  if (parts.length >= 3 &&
+      _usCountryTokens.contains(parts.last.toLowerCase())) {
+    parts.removeLast();
+  }
+
+  if (!_hasLetterRegex.hasMatch(parts.first)) {
+    return false;
+  }
+
+  final regionPart = parts.last;
+  if (_usZipCodeRegex.hasMatch(regionPart)) {
+    return true;
+  }
+
+  final regionWithoutZip = regionPart
+      .replaceFirst(_trailingZipRegex, '')
+      .trim();
+  return matchUsStateQuery(regionWithoutZip) != null;
 }
 
 class LocationCourseSearchService {
@@ -512,6 +591,66 @@ out center tags;
       radiusMiles: radius.miles ?? 30,
       resolvedLocation: location,
     );
+  }
+
+  /// Smart unified search router:
+  /// - Routes US ZIP codes, `City, ST` / `City, State` queries, and US states
+  ///   directly to [searchByLocationQuery] (skipping [CourseApiService]).
+  /// - Queries [CourseApiService.searchCourses] first for course names and
+  ///   unqualified terms; if it returns zero results (for example, a bare city
+  ///   name like `"Springfield"`), automatically falls back to
+  ///   [searchByLocationQuery].
+  Future<UnifiedCourseSearchResult> searchUnified({
+    required String query,
+    required SearchRadiusOption radius,
+    required CourseApiService courseApiService,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      throw const LocationCourseSearchException(
+        'Enter a course name, city, state, or ZIP code, or tap Near Me.',
+        type: LocationCourseSearchErrorType.emptyQuery,
+      );
+    }
+
+    if (isLikelyLocationQuery(trimmed)) {
+      final locationResult = await searchByLocationQuery(
+        query: trimmed,
+        radius: radius,
+      );
+      return UnifiedCourseSearchResult(
+        source: UnifiedCourseSearchSource.location,
+        locationResult: locationResult,
+      );
+    }
+
+    final apiCourses = await courseApiService.searchCourses(trimmed);
+    if (apiCourses.isNotEmpty) {
+      return UnifiedCourseSearchResult(
+        source: UnifiedCourseSearchSource.courseApi,
+        apiCourses: apiCourses,
+      );
+    }
+
+    try {
+      final locationResult = await searchByLocationQuery(
+        query: trimmed,
+        radius: radius,
+      );
+      return UnifiedCourseSearchResult(
+        source: UnifiedCourseSearchSource.location,
+        locationResult: locationResult,
+        fellBackToLocation: true,
+      );
+    } on LocationCourseSearchException catch (error) {
+      if (error.type == LocationCourseSearchErrorType.locationNotFound) {
+        return const UnifiedCourseSearchResult(
+          source: UnifiedCourseSearchSource.courseApi,
+          apiCourses: [],
+        );
+      }
+      rethrow;
+    }
   }
 
   Future<LocationCourseSearchResult> _searchStatewide(
