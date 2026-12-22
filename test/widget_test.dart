@@ -263,6 +263,13 @@ void main() {
             courseApiServiceProvider.overrideWithValue(
               CourseApiService(client: mockClient),
             ),
+            locationCourseSearchServiceProvider.overrideWithValue(
+              LocationCourseSearchService(
+                client: MockClient(
+                  (_) async => throw StateError('Unexpected OSM call'),
+                ),
+              ),
+            ),
           ],
           child: const MyApp(),
         ),
@@ -283,6 +290,10 @@ void main() {
       expect(searchCalls, 1);
       expect(find.text('Pinehurst Resort - Course No. 2'), findsOneWidget);
       expect(find.text('Pinehurst, NC'), findsOneWidget);
+      // Distance radius chips stay hidden for API course-name matches.
+      expect(find.text('15 mi'), findsNothing);
+      expect(find.text('30 mi'), findsNothing);
+      expect(find.text('50 mi'), findsNothing);
 
       // Selecting the course fetches tee boxes.
       await tester.tap(find.text('Pinehurst Resort - Course No. 2'));
@@ -1011,11 +1022,30 @@ void main() {
   );
 
   testWidgets(
-    'NewRoundScreen supports Course Name / Location toggle, Near Me GPS, Statewide chip, and fallback OSM course launch',
+    'NewRoundScreen unified search bar routes location queries, falls back on 0 API results, shows Near Me & radius chips, and launches OSM fallback round',
     (WidgetTester tester) async {
+      var courseApiCalls = 0;
       var overpassCalls = 0;
+
       final osmClient = MockClient((request) async {
         if (request.url.host == 'nominatim.openstreetmap.org') {
+          final query = (request.url.queryParameters['q'] ?? '').toLowerCase();
+          if (query == 'missouri') {
+            return http.Response(
+              jsonEncode([
+                {
+                  'display_name': 'Missouri, United States',
+                  'lat': '38.7604815',
+                  'lon': '-92.5617875',
+                  'osm_type': 'relation',
+                  'osm_id': 161638,
+                  'addresstype': 'state',
+                  'address': {'state': 'Missouri', 'ISO3166-2-lvl4': 'US-MO'},
+                },
+              ]),
+              200,
+            );
+          }
           return http.Response(
             jsonEncode([
               {
@@ -1061,9 +1091,17 @@ void main() {
         );
       });
 
-      // Simulate rate-limited CourseApiService to verify smooth OSM fallback.
-      final rateLimitedCourseApi = CourseApiService(
-        client: MockClient((_) async => http.Response('Rate limited', 429)),
+      // Return 0 results for bare city "Springfield" (testing fallback) and
+      // HTTP 429 during hydration for "Rivercut Golf Course" (testing fallback launch).
+      final courseApi = CourseApiService(
+        client: MockClient((request) async {
+          courseApiCalls++;
+          final q = (request.url.queryParameters['q'] ?? '').toLowerCase();
+          if (q == 'springfield') {
+            return http.Response(jsonEncode({'courses': []}), 200);
+          }
+          return http.Response('Rate limited', 429);
+        }),
       );
       final fakeLocation = _FakeLocationService(
         positions: const [
@@ -1087,7 +1125,7 @@ void main() {
               _OfflineTileProvider(),
             ),
             locationServiceProvider.overrideWithValue(fakeLocation),
-            courseApiServiceProvider.overrideWithValue(rateLimitedCourseApi),
+            courseApiServiceProvider.overrideWithValue(courseApi),
             locationCourseSearchServiceProvider.overrideWithValue(
               LocationCourseSearchService(client: osmClient),
             ),
@@ -1100,50 +1138,74 @@ void main() {
       await tester.tap(find.text('Start New Round'));
       await tester.pumpAndSettle();
 
-      // Course Name / Location toggle renders cleanly.
-      expect(find.text('Course Name'), findsOneWidget);
-      expect(find.text('Location'), findsOneWidget);
+      // Separate Course Name / Location toggle is removed; single unified bar + Near Me icon shown.
+      expect(find.text('Course Name'), findsNothing);
+      expect(find.text('Location'), findsNothing);
+      expect(
+        find.text('Search course, city, state, or ZIP...'),
+        findsOneWidget,
+      );
+      expect(find.byTooltip('Near Me'), findsOneWidget);
+      expect(find.text('15 mi'), findsNothing);
+      expect(find.text('Statewide'), findsNothing);
 
-      // Switch to Location mode.
-      await tester.tap(find.text('Location'));
+      // Typing does NOT fire network requests.
+      await tester.enterText(
+        find.byKey(const ValueKey('unified-course-search-field')),
+        'Springfield, MO',
+      );
+      await tester.pump();
+      expect(courseApiCalls, 0);
+      expect(overpassCalls, 0);
+
+      // Submitting a City, ST query routes directly to OSM (skipping CourseApiService) and reveals radius chips.
+      await tester.tap(find.text('Search'));
       await tester.pumpAndSettle();
-
-      expect(find.text('Near Me'), findsOneWidget);
+      expect(courseApiCalls, 0);
+      expect(overpassCalls, 1);
       expect(find.text('15 mi'), findsOneWidget);
       expect(find.text('30 mi'), findsOneWidget);
       expect(find.text('50 mi'), findsOneWidget);
       expect(find.text('Statewide'), findsNothing);
-
-      // Entering a US state dynamically reveals the Statewide option.
-      await tester.enterText(
-        find.byKey(const ValueKey('location-search-field')),
-        'Missouri',
-      );
-      await tester.pump();
-      expect(find.text('Statewide'), findsOneWidget);
-
-      // Search a US city/state and verify nearest-first results.
-      await tester.enterText(
-        find.byKey(const ValueKey('location-search-field')),
-        'Springfield, MO',
-      );
-      await tester.pump();
-      expect(find.text('Statewide'), findsNothing);
-
-      await tester.tap(find.text('Search'));
-      await tester.pumpAndSettle();
-
-      expect(overpassCalls, 1);
       expect(find.text('Horton Smith Golf Course'), findsOneWidget);
       expect(find.text('Rivercut Golf Course'), findsOneWidget);
 
-      // Tapping Near Me reuses cached coordinate results for same location/radius.
-      await tester.tap(find.text('Near Me'));
+      // Submitting a US state query routes directly to OSM and reveals the Statewide chip.
+      await tester.enterText(
+        find.byKey(const ValueKey('unified-course-search-field')),
+        'Missouri',
+      );
+      await tester.tap(find.text('Search'));
       await tester.pumpAndSettle();
-      expect(overpassCalls, 1);
+      expect(courseApiCalls, 0);
+      expect(overpassCalls, 2);
+      expect(find.text('Statewide'), findsOneWidget);
+
+      // Submitting a bare city name ("Springfield") queries CourseApiService first (0 results)
+      // and automatically falls back to OSM location search with radius chips shown.
+      await tester.enterText(
+        find.byKey(const ValueKey('unified-course-search-field')),
+        'Springfield',
+      );
+      await tester.tap(find.text('Search'));
+      await tester.pumpAndSettle();
+      expect(courseApiCalls, 1);
+      expect(find.text('15 mi'), findsOneWidget);
+      expect(find.text('30 mi'), findsOneWidget);
+      expect(find.text('50 mi'), findsOneWidget);
+      expect(find.text('Statewide'), findsNothing);
       expect(find.text('Horton Smith Golf Course'), findsOneWidget);
 
-      // Select Rivercut -> rate-limited API smoothly falls back to OSM course + lat/lng.
+      // Tapping Near Me GPS icon reuses cached OSM results for the same coords/radius (15 mi).
+      await tester.tap(find.text('15 mi'));
+      await tester.pumpAndSettle();
+      final overpassCountBeforeNearMe = overpassCalls;
+      await tester.tap(find.byTooltip('Near Me'));
+      await tester.pumpAndSettle();
+      expect(overpassCalls, overpassCountBeforeNearMe);
+      expect(find.text('Horton Smith Golf Course'), findsOneWidget);
+
+      // Select Rivercut -> rate-limited hydration smoothly falls back to OSM course + lat/lng.
       await tester.tap(find.text('Rivercut Golf Course'));
       await tester.pumpAndSettle();
       expect(find.text('Rivercut Golf Course'), findsOneWidget);

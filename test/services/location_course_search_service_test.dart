@@ -435,4 +435,259 @@ void main() {
       },
     );
   });
+
+  group('isLikelyLocationQuery', () {
+    test('detects US ZIP codes, US states, and City, ST/State formats', () {
+      // US ZIP codes (5-digit and ZIP+4)
+      expect(isLikelyLocationQuery('65804'), isTrue);
+      expect(isLikelyLocationQuery(' 65804-1234 '), isTrue);
+
+      // Full US state names and 2-letter abbreviations
+      expect(isLikelyLocationQuery('Missouri'), isTrue);
+      expect(isLikelyLocationQuery('MO'), isTrue);
+      expect(isLikelyLocationQuery('New York'), isTrue);
+      expect(isLikelyLocationQuery('dc'), isTrue);
+
+      // City, ST / City, State / City, ST ZIP / City, ST, USA
+      expect(isLikelyLocationQuery('Springfield, MO'), isTrue);
+      expect(isLikelyLocationQuery('Dallas, Texas'), isTrue);
+      expect(isLikelyLocationQuery('Springfield, MO 65804'), isTrue);
+      expect(isLikelyLocationQuery('Springfield, MO, USA'), isTrue);
+      expect(isLikelyLocationQuery('Springfield, 65804'), isTrue);
+    });
+
+    test(
+      'returns false for course names, bare city names, and blank input',
+      () {
+        expect(isLikelyLocationQuery(''), isFalse);
+        expect(isLikelyLocationQuery('   '), isFalse);
+        expect(isLikelyLocationQuery('Pinehurst'), isFalse);
+        expect(
+          isLikelyLocationQuery('Pinehurst Resort - Course No. 2'),
+          isFalse,
+        );
+        expect(isLikelyLocationQuery('Pebble Beach Golf Links'), isFalse);
+        expect(isLikelyLocationQuery('Springfield'), isFalse);
+        expect(isLikelyLocationQuery('Hole In'), isFalse);
+        expect(isLikelyLocationQuery('Augusta, National'), isFalse);
+        expect(isLikelyLocationQuery('1234'), isFalse);
+      },
+    );
+  });
+
+  group('LocationCourseSearchService - searchUnified smart routing', () {
+    test(
+      'routes location queries directly to OSM and skips CourseApiService',
+      () async {
+        var courseApiCalls = 0;
+        var nominatimCalls = 0;
+        var overpassCalls = 0;
+
+        final courseApi = CourseApiService(
+          client: MockClient((_) async {
+            courseApiCalls++;
+            return http.Response(jsonEncode({'courses': []}), 200);
+          }),
+        );
+
+        final osmClient = MockClient((request) async {
+          if (request.url.host == 'nominatim.openstreetmap.org') {
+            nominatimCalls++;
+            return http.Response(
+              jsonEncode([
+                {
+                  'display_name': 'Springfield, Missouri, USA',
+                  'lat': '37.2090',
+                  'lon': '-93.2923',
+                  'address': {'state': 'Missouri', 'ISO3166-2-lvl4': 'US-MO'},
+                },
+              ]),
+              200,
+            );
+          }
+          overpassCalls++;
+          return http.Response(
+            jsonEncode({
+              'elements': [
+                {
+                  'type': 'way',
+                  'id': 3001,
+                  'center': {'lat': 37.1300, 'lon': -93.3300},
+                  'tags': {
+                    'leisure': 'golf_course',
+                    'name': 'Rivercut Golf Course',
+                    'addr:city': 'Springfield',
+                    'addr:state': 'MO',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        });
+
+        final locationService = LocationCourseSearchService(client: osmClient);
+        final result = await locationService.searchUnified(
+          query: 'Springfield, MO',
+          radius: SearchRadiusOption.miles15,
+          courseApiService: courseApi,
+        );
+
+        expect(courseApiCalls, 0);
+        expect(nominatimCalls, 1);
+        expect(overpassCalls, 1);
+        expect(result.source, UnifiedCourseSearchSource.location);
+        expect(result.fellBackToLocation, isFalse);
+        expect(
+          result.locationResult?.courses.single.name,
+          'Rivercut Golf Course',
+        );
+      },
+    );
+
+    test(
+      'queries CourseApiService first for course names and skips OSM when matches exist',
+      () async {
+        var courseApiCalls = 0;
+        var osmCalls = 0;
+
+        final courseApi = CourseApiService(
+          client: MockClient((_) async {
+            courseApiCalls++;
+            return http.Response(
+              jsonEncode({
+                'courses': [
+                  {
+                    'id': 'pinehurst-2',
+                    'club_name': 'Pinehurst Resort',
+                    'course_name': 'Course No. 2',
+                    'city': 'Pinehurst',
+                    'state': 'NC',
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+
+        final locationService = LocationCourseSearchService(
+          client: MockClient((_) async {
+            osmCalls++;
+            return http.Response('[]', 200);
+          }),
+        );
+
+        final result = await locationService.searchUnified(
+          query: 'Pinehurst',
+          radius: SearchRadiusOption.miles15,
+          courseApiService: courseApi,
+        );
+
+        expect(courseApiCalls, 1);
+        expect(osmCalls, 0);
+        expect(result.source, UnifiedCourseSearchSource.courseApi);
+        expect(result.fellBackToLocation, isFalse);
+        expect(
+          result.apiCourses.single.displayName,
+          'Pinehurst Resort - Course No. 2',
+        );
+      },
+    );
+
+    test(
+      'falls back to OSM location search when CourseApiService returns 0 results for a bare city name',
+      () async {
+        var courseApiCalls = 0;
+        var nominatimCalls = 0;
+        var overpassCalls = 0;
+
+        final courseApi = CourseApiService(
+          client: MockClient((_) async {
+            courseApiCalls++;
+            return http.Response(jsonEncode({'courses': []}), 200);
+          }),
+        );
+
+        final osmClient = MockClient((request) async {
+          if (request.url.host == 'nominatim.openstreetmap.org') {
+            nominatimCalls++;
+            return http.Response(
+              jsonEncode([
+                {
+                  'display_name': 'Springfield, Missouri, USA',
+                  'lat': '37.2090',
+                  'lon': '-93.2923',
+                  'address': {'state': 'Missouri', 'ISO3166-2-lvl4': 'US-MO'},
+                },
+              ]),
+              200,
+            );
+          }
+          overpassCalls++;
+          return http.Response(
+            jsonEncode({
+              'elements': [
+                {
+                  'type': 'node',
+                  'id': 4001,
+                  'lat': 37.2200,
+                  'lon': -93.2900,
+                  'tags': {
+                    'leisure': 'golf_course',
+                    'name': 'Horton Smith Golf Course',
+                    'addr:city': 'Springfield',
+                    'addr:state': 'MO',
+                  },
+                },
+              ],
+            }),
+            200,
+          );
+        });
+
+        final locationService = LocationCourseSearchService(client: osmClient);
+        final result = await locationService.searchUnified(
+          query: 'Springfield',
+          radius: SearchRadiusOption.miles15,
+          courseApiService: courseApi,
+        );
+
+        expect(courseApiCalls, 1);
+        expect(nominatimCalls, 1);
+        expect(overpassCalls, 1);
+        expect(result.source, UnifiedCourseSearchSource.location);
+        expect(result.fellBackToLocation, isTrue);
+        expect(
+          result.locationResult?.courses.single.name,
+          'Horton Smith Golf Course',
+        );
+      },
+    );
+
+    test(
+      'returns empty courseApi result when neither CourseApiService nor Nominatim finds a match',
+      () async {
+        final courseApi = CourseApiService(
+          client: MockClient(
+            (_) async => http.Response(jsonEncode({'courses': []}), 200),
+          ),
+        );
+        final locationService = LocationCourseSearchService(
+          client: MockClient((_) async => http.Response('[]', 200)),
+        );
+
+        final result = await locationService.searchUnified(
+          query: 'Nonexistent Secret Golf Club',
+          radius: SearchRadiusOption.miles15,
+          courseApiService: courseApi,
+        );
+
+        expect(result.source, UnifiedCourseSearchSource.courseApi);
+        expect(result.apiCourses, isEmpty);
+        expect(result.locationResult, isNull);
+        expect(result.fellBackToLocation, isFalse);
+      },
+    );
+  });
 }
