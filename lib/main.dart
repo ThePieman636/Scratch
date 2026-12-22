@@ -31,11 +31,11 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Scratch Golf App',
+      title: 'Scratch',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
       darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.system, // matches device setting automatically
+      themeMode: ThemeMode.dark,
       home: const MainShell(),
     );
   }

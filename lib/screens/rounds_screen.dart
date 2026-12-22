@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../providers/round_history_provider.dart';
 import '../widgets/round_history_card.dart';
+import '../widgets/ui/scratch_card.dart';
 import 'summary_screen.dart';
 
 class RoundsScreen extends ConsumerWidget {
@@ -13,34 +15,28 @@ class RoundsScreen extends ConsumerWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text(
-          'Past Rounds',
-          style: TextStyle(fontWeight: FontWeight.bold),
-        ),
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        foregroundColor: colorScheme.onSurface,
-        elevation: 0,
-      ),
+      appBar: AppBar(title: const Text('Past Rounds')),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: roundsAsync.when(
             loading: () => const Center(child: CircularProgressIndicator()),
             error: (error, _) => Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Could not load saved rounds.',
-                    style: TextStyle(color: colorScheme.error),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    onPressed: () => ref.invalidate(roundHistoryProvider),
-                    child: const Text('Retry'),
-                  ),
-                ],
+              child: ScratchCard(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Could not load saved rounds.',
+                      style: TextStyle(color: colorScheme.error),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
+                      onPressed: () => ref.invalidate(roundHistoryProvider),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
               ),
             ),
             data: (rounds) => rounds.isEmpty

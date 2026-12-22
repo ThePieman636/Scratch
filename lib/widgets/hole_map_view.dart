@@ -5,12 +5,14 @@ import 'dart:ui' show lerpDouble;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 
 import '../models/course_hole_pin.dart';
 import '../providers/hole_pins_provider.dart';
 import '../services/location_service.dart';
+import '../theme/app_theme.dart';
 import '../utils/hole_map_geometry.dart';
+import 'ui/glass_surface.dart';
 
 const String esriWorldImageryUrlTemplate =
     'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
@@ -366,6 +368,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final scratchColors = ScratchColors.of(context);
     final pinsAsync = ref.watch(courseHolePinsProvider(widget.courseKey));
     final pin = pinsAsync.value?[widget.holeNumber];
     final tileProvider = ref.watch(holeMapTileProviderProvider);
@@ -399,44 +402,55 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         Marker(
           key: const ValueKey('hole-map-tee-marker'),
           point: teePos,
-          width: 40,
-          height: 40,
+          width: 36,
+          height: 36,
           rotate: true,
-          child: const IgnorePointer(child: _TeePinMarker()),
+          child: IgnorePointer(
+            child: _TeePinMarker(accentColor: colorScheme.primary),
+          ),
         ),
       if (greenPos != null)
         Marker(
           key: const ValueKey('hole-map-green-marker'),
           point: greenPos,
           width: 44,
-          height: 44,
+          height: 48,
           alignment: Alignment.topCenter,
           rotate: true,
-          child: const IgnorePointer(child: _GreenPinMarker()),
+          child: IgnorePointer(
+            child: _GreenPinMarker(flagColor: scratchColors.pinFlag),
+          ),
         ),
       if (_playerPosition != null)
         Marker(
           key: const ValueKey('hole-map-player-marker'),
           point: _playerPosition!,
-          width: 28,
-          height: 28,
-          child: const IgnorePointer(child: _PlayerPositionMarker()),
+          width: 30,
+          height: 30,
+          child: IgnorePointer(
+            child: _PlayerPositionMarker(gpsColor: scratchColors.playerGps),
+          ),
         ),
     ];
 
+    final aimDashPattern = StrokePattern.dashed(
+      segments: const <double>[10, 7],
+    );
     final polylines = <Polyline>[
       if (lineOrigin != null && greenPos != null) ...[
         Polyline(
           points: [lineOrigin, greenPos],
-          strokeWidth: 5,
-          color: Colors.black.withValues(alpha: 0.55),
+          strokeWidth: 5.0,
+          color: const Color(0x73000000),
+          pattern: aimDashPattern,
         ),
         Polyline(
           points: [lineOrigin, greenPos],
           strokeWidth: 2.5,
           color: _playerPosition != null
-              ? const Color(0xFF4CAF50)
-              : Colors.white,
+              ? colorScheme.primary
+              : Colors.white.withValues(alpha: 0.92),
+          pattern: aimDashPattern,
         ),
       ],
     ];
@@ -526,7 +540,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
                   key: const ValueKey('hole-map-gps-chip'),
                   icon: Icons.location_off,
                   text: _gpsStatusMessage!,
-                  accentColor: const Color(0xFFFFB74D),
+                  accentColor: scratchColors.bogey,
                   dismissTooltip: 'Dismiss GPS notice',
                   onDismiss: () => setState(() => _gpsWarningDismissed = true),
                 ),
@@ -594,14 +608,12 @@ class _CircularGlassButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xCC121212),
-      shape: const CircleBorder(side: BorderSide(color: Color(0x2EFFFFFF))),
-      elevation: 4,
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(22),
       child: IconButton(
         tooltip: tooltip,
         icon: Icon(icon, color: Colors.white, size: 20),
-        constraints: const BoxConstraints(minWidth: 42, minHeight: 42),
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         onPressed: onPressed,
       ),
     );
@@ -629,20 +641,9 @@ class _TopHolePill extends StatelessWidget {
         ? 'Par $holePar • $holeYardage yds'
         : 'Par $holePar';
 
-    return Container(
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(26),
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-      decoration: BoxDecoration(
-        color: const Color(0xD9121212),
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: const Color(0x2EFFFFFF)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x66000000),
-            blurRadius: 12,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -659,27 +660,31 @@ class _TopHolePill extends StatelessWidget {
             onPressed: onPreviousHole,
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
                   'Hole $holeNumber',
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                    height: 1.1,
+                  style: AppTheme.tabular(
+                    const TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      height: 1.1,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   subtitle,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: Colors.white70,
-                    height: 1.1,
+                  style: AppTheme.tabular(
+                    const TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                      color: Colors.white70,
+                      height: 1.1,
+                    ),
                   ),
                 ),
               ],
@@ -718,6 +723,7 @@ class _LiveYardageCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scratchColors = ScratchColors.of(context);
     final String valueText;
     final String labelText;
     final Color labelColor;
@@ -725,7 +731,7 @@ class _LiveYardageCard extends StatelessWidget {
     if (liveDistanceToGreen != null) {
       valueText = '${liveDistanceToGreen}y';
       labelText = 'TO GREEN';
-      labelColor = const Color(0xFF4CAF50);
+      labelColor = scratchColors.birdie;
     } else if (teeToGreenDistance != null) {
       valueText = '${teeToGreenDistance}y';
       labelText = 'TEE → GREEN';
@@ -740,61 +746,54 @@ class _LiveYardageCard extends StatelessWidget {
       labelColor = Colors.white70;
     }
 
-    return Material(
-      color: const Color(0xE0101010),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: const BorderSide(color: Color(0x2EFFFFFF)),
-      ),
-      elevation: 6,
-      shadowColor: const Color(0x99000000),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(18),
-        onTap: onTapSetFlag,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 92),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  valueText,
-                  key: const ValueKey('hole-map-distance-hud'),
-                  style: const TextStyle(
-                    fontSize: 32,
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(20),
+      onTap: onTapSetFlag,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 96),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                valueText,
+                key: const ValueKey('hole-map-distance-hud'),
+                style: AppTheme.tabular(
+                  const TextStyle(
+                    fontSize: 34,
                     fontWeight: FontWeight.w800,
                     color: Colors.white,
                     height: 1.0,
-                    letterSpacing: -0.5,
+                    letterSpacing: -0.8,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!hasGreenPin) ...[
-                      const Icon(
-                        Icons.flag_outlined,
-                        size: 12,
-                        color: Color(0xFFEF5350),
-                      ),
-                      const SizedBox(width: 4),
-                    ],
-                    Text(
-                      labelText,
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.7,
-                        color: labelColor,
-                      ),
+              ),
+              const SizedBox(height: 4),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!hasGreenPin) ...[
+                    Icon(
+                      Icons.flag_outlined,
+                      size: 12,
+                      color: scratchColors.pinFlag,
                     ),
+                    const SizedBox(width: 4),
                   ],
-                ),
-              ],
-            ),
+                  Text(
+                    labelText,
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                      color: labelColor,
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
@@ -825,30 +824,22 @@ class _RightIconRail extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final colorScheme = Theme.of(context).colorScheme;
+    final scratchColors = ScratchColors.of(context);
+
+    return GlassSurface(
       key: const ValueKey('hole-map-icon-rail'),
+      borderRadius: BorderRadius.circular(26),
       padding: const EdgeInsets.symmetric(vertical: 4),
-      decoration: BoxDecoration(
-        color: const Color(0xE0101010),
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(color: const Color(0x2EFFFFFF)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x73000000),
-            blurRadius: 12,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           _RailIconButton(
-            icon: Icons.flag,
+            icon: Icons.flag_rounded,
             tooltip: 'Set Green',
             isActive: isSetGreenActive,
-            activeColor: const Color(0xFFEF5350),
-            iconColor: const Color(0xFFEF5350),
+            activeColor: scratchColors.pinFlag,
+            iconColor: scratchColors.pinFlag,
             onPressed: isBusy ? null : onToggleSetGreen,
           ),
           const _RailDivider(),
@@ -856,15 +847,15 @@ class _RightIconRail extends StatelessWidget {
             icon: Icons.sports_golf,
             tooltip: 'Set Tee',
             isActive: isSetTeeActive,
-            activeColor: const Color(0xFF4CAF50),
-            iconColor: const Color(0xFF4CAF50),
+            activeColor: colorScheme.primary,
+            iconColor: colorScheme.primary,
             onPressed: isBusy ? null : onToggleSetTee,
           ),
           const _RailDivider(),
           _RailIconButton(
             icon: Icons.my_location,
             tooltip: 'Center map',
-            iconColor: hasPlayerGps ? const Color(0xFF42A5F5) : Colors.white70,
+            iconColor: hasPlayerGps ? scratchColors.playerGps : Colors.white70,
             onPressed: onRecenter,
           ),
           if (onOpenFullScorecard != null) ...[
@@ -887,7 +878,7 @@ class _RailDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(width: 24, height: 1, color: const Color(0x24FFFFFF));
+    return Container(width: 22, height: 1, color: const Color(0x1FFFFFFF));
   }
 }
 
@@ -941,21 +932,21 @@ class _PlacementChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final scratchColors = ScratchColors.of(context);
     final isGreen = mode == _PinPlacementMode.setGreen;
-    final accent = isGreen ? const Color(0xFFEF5350) : const Color(0xFF4CAF50);
+    final accent = isGreen ? scratchColors.pinFlag : colorScheme.primary;
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xEB121212),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: accent, width: 1.5),
-      ),
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(20),
+      borderColor: accent,
+      borderWidth: 1.5,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Icon(
-            isGreen ? Icons.flag : Icons.sports_golf,
+            isGreen ? Icons.flag_rounded : Icons.sports_golf,
             color: accent,
             size: 16,
           ),
@@ -1003,13 +994,10 @@ class _DismissibleStatusChip extends StatelessWidget {
   Widget build(BuildContext context) {
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 320),
-      child: Container(
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(18),
+        borderColor: accentColor.withValues(alpha: 0.6),
         padding: const EdgeInsets.only(left: 10, right: 4, top: 4, bottom: 4),
-        decoration: BoxDecoration(
-          color: const Color(0xD9121212),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: accentColor.withValues(alpha: 0.55)),
-        ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -1039,14 +1027,17 @@ class _DismissibleStatusChip extends StatelessWidget {
 }
 
 class _PlayerPositionMarker extends StatelessWidget {
-  const _PlayerPositionMarker();
+  final Color gpsColor;
+
+  const _PlayerPositionMarker({required this.gpsColor});
 
   @override
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: const Color(0xFF2196F3).withValues(alpha: 0.28),
+        color: gpsColor.withValues(alpha: 0.24),
+        border: Border.all(color: gpsColor.withValues(alpha: 0.5), width: 1),
       ),
       alignment: Alignment.center,
       child: Container(
@@ -1054,9 +1045,9 @@ class _PlayerPositionMarker extends StatelessWidget {
         height: 14,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: const Color(0xFF2196F3),
+          color: gpsColor,
           border: Border.all(color: Colors.white, width: 2.5),
-          boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 4)],
+          boxShadow: const [BoxShadow(color: Color(0x88000000), blurRadius: 5)],
         ),
       ),
     );
@@ -1064,65 +1055,171 @@ class _PlayerPositionMarker extends StatelessWidget {
 }
 
 class _TeePinMarker extends StatelessWidget {
-  const _TeePinMarker();
+  final Color accentColor;
+
+  const _TeePinMarker({required this.accentColor});
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Container(
-        width: 30,
-        height: 30,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: const Color(0xFF2E7D32),
-          border: Border.all(color: Colors.white, width: 2),
-          boxShadow: const [BoxShadow(color: Color(0x80000000), blurRadius: 6)],
-        ),
-        alignment: Alignment.center,
-        child: const Text(
-          'T',
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-        ),
-      ),
+    return CustomPaint(
+      size: const Size(36, 36),
+      painter: _TeeVectorPainter(accentColor: accentColor),
     );
   }
 }
 
+class _TeeVectorPainter extends CustomPainter {
+  final Color accentColor;
+
+  const _TeeVectorPainter({required this.accentColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width * 0.38;
+
+    // Ground shadow
+    canvas.drawCircle(
+      center.translate(0, 2),
+      radius + 1,
+      Paint()
+        ..color = const Color(0x73000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+    );
+
+    // Dark carbon base medallion
+    canvas.drawCircle(center, radius, Paint()..color = const Color(0xFF0B0D0F));
+
+    // Emerald inner accent ring
+    canvas.drawCircle(center, radius - 2.2, Paint()..color = accentColor);
+
+    // Crisp white outer border
+    canvas.drawCircle(
+      center,
+      radius,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+
+    // Vector golf tee icon in center
+    final teePath = Path()
+      ..moveTo(center.dx - 5.2, center.dy - 4.2)
+      ..quadraticBezierTo(
+        center.dx,
+        center.dy - 2.6,
+        center.dx + 5.2,
+        center.dy - 4.2,
+      )
+      ..lineTo(center.dx + 2.0, center.dy - 1.2)
+      ..lineTo(center.dx + 1.1, center.dy + 5.6)
+      ..lineTo(center.dx, center.dy + 7.2)
+      ..lineTo(center.dx - 1.1, center.dy + 5.6)
+      ..lineTo(center.dx - 2.0, center.dy - 1.2)
+      ..close();
+
+    canvas.drawPath(teePath, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TeeVectorPainter oldDelegate) =>
+      oldDelegate.accentColor != accentColor;
+}
+
 class _GreenPinMarker extends StatelessWidget {
-  const _GreenPinMarker();
+  final Color flagColor;
+
+  const _GreenPinMarker({required this.flagColor});
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: const Color(0xFFEF5350),
-            border: Border.all(color: Colors.white, width: 2),
-            boxShadow: const [
-              BoxShadow(color: Color(0x80000000), blurRadius: 6),
-            ],
-          ),
-          alignment: Alignment.center,
-          child: const Icon(Icons.flag, size: 18, color: Colors.white),
-        ),
-        Container(
-          width: 3,
-          height: 8,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(2),
-          ),
-        ),
-      ],
+    return CustomPaint(
+      size: const Size(44, 48),
+      painter: _GreenFlagVectorPainter(flagColor: flagColor),
     );
   }
+}
+
+class _GreenFlagVectorPainter extends CustomPainter {
+  final Color flagColor;
+
+  const _GreenFlagVectorPainter({required this.flagColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    final cupY = size.height - 6.0;
+
+    // Ground cup shadow
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx, cupY + 1), width: 16, height: 7),
+      Paint()
+        ..color = const Color(0x80000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5),
+    );
+
+    // Cup ring (exact green pin anchor)
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx, cupY), width: 12, height: 5.5),
+      Paint()..color = const Color(0xFF0B0D0F),
+    );
+    canvas.drawOval(
+      Rect.fromCenter(center: Offset(cx, cupY), width: 12, height: 5.5),
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8,
+    );
+
+    // Flagstick shadow
+    final poleTop = Offset(cx, 7.0);
+    final poleBottom = Offset(cx, cupY);
+    canvas.drawLine(
+      poleTop.translate(1.2, 1),
+      poleBottom.translate(1.2, 0),
+      Paint()
+        ..color = const Color(0x66000000)
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round,
+    );
+
+    // Pennant flag (waving sleek triangle)
+    final flagPath = Path()
+      ..moveTo(cx + 0.5, 8.0)
+      ..quadraticBezierTo(cx + 10.0, 10.5, cx + 17.5, 14.5)
+      ..quadraticBezierTo(cx + 9.5, 18.0, cx + 0.5, 22.0)
+      ..close();
+
+    canvas.drawPath(
+      flagPath.shift(const Offset(1, 1.5)),
+      Paint()
+        ..color = const Color(0x66000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2),
+    );
+    canvas.drawPath(flagPath, Paint()..color = flagColor);
+    canvas.drawPath(
+      flagPath,
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // Flagstick shaft + top finial
+    canvas.drawLine(
+      poleTop,
+      poleBottom,
+      Paint()
+        ..color = Colors.white
+        ..strokeWidth = 2.4
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawCircle(poleTop, 2.2, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(covariant _GreenFlagVectorPainter oldDelegate) =>
+      oldDelegate.flagColor != flagColor;
 }
