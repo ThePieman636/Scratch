@@ -1,8 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/hole.dart';
 import '../models/round.dart';
 import '../providers/round_history_provider.dart';
 import '../providers/round_provider.dart';
+import '../theme/app_theme.dart';
+import '../widgets/ui/score_badge.dart';
+import '../widgets/ui/scratch_card.dart';
+import '../widgets/ui/scratch_logo.dart';
 
 class SummaryScreen extends ConsumerStatefulWidget {
   final Round? round;
@@ -42,17 +48,18 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen> {
     final isReadOnly = widget.round != null;
     final Round displayRound = widget.round ?? ref.watch(roundProvider);
     final colorScheme = Theme.of(context).colorScheme;
+    final scratchColors = ScratchColors.of(context);
     final fairwayEligibleHoles = displayRound.holes
         .where((h) => h.par != 3)
         .length;
+    final totalColor = displayRound.scoreToPar < 0
+        ? scratchColors.birdie
+        : displayRound.scoreToPar == 0
+        ? colorScheme.onSurface
+        : scratchColors.bogey;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Round Summary'),
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        foregroundColor: colorScheme.onSurface,
-        elevation: 0,
-      ),
+      appBar: AppBar(title: const Text('Round Summary')),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -62,138 +69,205 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen> {
               Expanded(
                 child: SingleChildScrollView(
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        displayRound.courseName,
-                        style: TextStyle(
-                          fontSize: 22,
-                          fontWeight: FontWeight.bold,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        _formatDate(displayRound.datePlayed),
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: colorScheme.secondary,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      SingleChildScrollView(
-                        scrollDirection: Axis
-                            .horizontal, // 18 holes won't fit one screen width
-                        child: Table(
-                          border: TableBorder.all(color: colorScheme.outline),
-                          defaultColumnWidth: const FixedColumnWidth(48),
+                      // Branded scorecard header
+                      ScratchCard(
+                        padding: const EdgeInsets.all(20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            _buildRow(
-                              context,
-                              'Hole',
-                              displayRound.holes
-                                  .map((h) => '${h.number}')
-                                  .toList(),
-                              isHeader: true,
+                            const ScratchLogo(height: 22),
+                            const SizedBox(height: 14),
+                            Text(
+                              displayRound.courseName,
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.4,
+                                color: colorScheme.onSurface,
+                              ),
                             ),
-                            _buildRow(
-                              context,
-                              'Par',
-                              displayRound.holes
-                                  .map((h) => '${h.par}')
-                                  .toList(),
+                            const SizedBox(height: 4),
+                            Text(
+                              _formatDate(displayRound.datePlayed),
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
                             ),
-                            _buildRow(
-                              context,
-                              'Score',
-                              displayRound.holes
-                                  .map((h) => '${h.score}')
-                                  .toList(),
-                            ),
-                            _buildBoolRow(
-                              context,
-                              'Fairway',
-                              displayRound.holes
-                                  .map((h) => h.par == 3 ? null : h.fairwayHit)
-                                  .toList(),
-                            ),
-                            _buildBoolRow(
-                              context,
-                              'GIR',
-                              displayRound.holes
-                                  .map((h) => h.greenInRegulation)
-                                  .toList(),
+                            const SizedBox(height: 16),
+                            Text(
+                              'Total: ${displayRound.totalScore} (${_formatScoreToPar(displayRound.scoreToPar)})',
+                              style: AppTheme.tabular(
+                                TextStyle(
+                                  fontSize: 24,
+                                  fontWeight: FontWeight.w800,
+                                  color: totalColor,
+                                ),
+                              ),
                             ),
                           ],
                         ),
                       ),
                       const SizedBox(height: 16),
-                      Text(
-                        'Front 9: ${displayRound.frontNineTotal}',
-                        style: TextStyle(
-                          fontSize: 18,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      if (displayRound.holes.length > 9)
-                        Text(
-                          'Back 9: ${displayRound.backNineTotal}',
-                          style: TextStyle(
-                            fontSize: 18,
-                            color: colorScheme.onSurface,
-                          ),
-                        ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Total: ${displayRound.totalScore} (${_formatScoreToPar(displayRound.scoreToPar)})',
-                        style: TextStyle(
-                          fontSize: 24,
-                          fontWeight: FontWeight.bold,
-                          color: colorScheme.primary,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Fairways Hit: ${displayRound.fairwaysHit}/$fairwayEligibleHoles',
-                        style: TextStyle(
-                          fontSize: 16,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      Text(
-                        'GIR: ${displayRound.greensInRegulation}/${displayRound.holes.length}',
-                        style: TextStyle(
-                          fontSize: 16,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      if (displayRound.shots.isNotEmpty) ...[
-                        const SizedBox(height: 20),
-                        Text(
-                          'Shots Tracked (${displayRound.shots.length})',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            color: colorScheme.onSurface,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        ...displayRound.shots.map((shot) {
-                          final clubLabel = shot.club ?? 'Shot';
-                          final distanceLabel = shot.distanceYards != null
-                              ? '${shot.distanceYards} yds'
-                              : '—';
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Text(
-                              'Hole ${shot.holeNumber} • #${shot.shotNumber} $clubLabel — $distanceLabel',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: colorScheme.onSurface,
+
+                      // Hole-by-hole scorecard table with ScoreBadge notation
+                      ScratchCard(
+                        padding: const EdgeInsets.all(12),
+                        child: SingleChildScrollView(
+                          scrollDirection: Axis
+                              .horizontal, // 18 holes won't fit one screen width
+                          child: Table(
+                            border: TableBorder.symmetric(
+                              inside: BorderSide(
+                                color: colorScheme.outline,
+                                width: 1,
                               ),
                             ),
-                          );
-                        }),
+                            defaultColumnWidth: const FixedColumnWidth(48),
+                            columnWidths: const {0: FixedColumnWidth(72)},
+                            defaultVerticalAlignment:
+                                TableCellVerticalAlignment.middle,
+                            children: [
+                              _buildRow(
+                                context,
+                                'Hole',
+                                displayRound.holes
+                                    .map((h) => '${h.number}')
+                                    .toList(),
+                                isHeader: true,
+                              ),
+                              _buildRow(
+                                context,
+                                'Par',
+                                displayRound.holes
+                                    .map((h) => '${h.par}')
+                                    .toList(),
+                                muted: true,
+                              ),
+                              _buildScoreRow(context, displayRound.holes),
+                              _buildBoolRow(
+                                context,
+                                'Fairway',
+                                displayRound.holes
+                                    .map(
+                                      (h) => h.par == 3 ? null : h.fairwayHit,
+                                    )
+                                    .toList(),
+                              ),
+                              _buildBoolRow(
+                                context,
+                                'GIR',
+                                displayRound.holes
+                                    .map((h) => h.greenInRegulation)
+                                    .toList(),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+
+                      // Splits & Key Round Stats
+                      ScratchCard(
+                        padding: const EdgeInsets.all(16),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 24,
+                              runSpacing: 8,
+                              children: [
+                                Text(
+                                  'Front 9: ${displayRound.frontNineTotal}',
+                                  style: AppTheme.tabular(
+                                    TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w600,
+                                      color: colorScheme.onSurface,
+                                    ),
+                                  ),
+                                ),
+                                if (displayRound.holes.length > 9)
+                                  Text(
+                                    'Back 9: ${displayRound.backNineTotal}',
+                                    style: AppTheme.tabular(
+                                      TextStyle(
+                                        fontSize: 16,
+                                        fontWeight: FontWeight.w600,
+                                        color: colorScheme.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 12),
+                              child: Divider(),
+                            ),
+                            Text(
+                              'Fairways Hit: ${displayRound.fairwaysHit}/$fairwayEligibleHoles',
+                              style: AppTheme.tabular(
+                                TextStyle(
+                                  fontSize: 15,
+                                  color: colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              'GIR: ${displayRound.greensInRegulation}/${displayRound.holes.length}',
+                              style: AppTheme.tabular(
+                                TextStyle(
+                                  fontSize: 15,
+                                  color: colorScheme.onSurface,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      if (displayRound.shots.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        ScratchCard(
+                          padding: const EdgeInsets.all(16),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Shots Tracked (${displayRound.shots.length})',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w700,
+                                  color: colorScheme.onSurface,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              ...displayRound.shots.map((shot) {
+                                final clubLabel = shot.club ?? 'Shot';
+                                final distanceLabel = shot.distanceYards != null
+                                    ? '${shot.distanceYards} yds'
+                                    : '—';
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 3,
+                                  ),
+                                  child: Text(
+                                    'Hole ${shot.holeNumber} • #${shot.shotNumber} $clubLabel — $distanceLabel',
+                                    style: AppTheme.tabular(
+                                      TextStyle(
+                                        fontSize: 14,
+                                        color: colorScheme.onSurface,
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                          ),
+                        ),
                       ],
                     ],
                   ),
@@ -201,19 +275,10 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen> {
               ),
               if (!isReadOnly) ...[
                 const SizedBox(height: 16),
-                ElevatedButton(
+                FilledButton(
                   onPressed: _isSaving
                       ? null
                       : () => _saveAndDone(displayRound),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: colorScheme.primary,
-                    foregroundColor: colorScheme.onPrimary,
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    textStyle: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
                   child: _isSaving
                       ? SizedBox(
                           height: 20,
@@ -263,23 +328,62 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen> {
     String label,
     List<String> values, {
     bool isHeader = false,
+    bool muted = false,
   }) {
-    final style = TextStyle(
-      fontWeight: isHeader ? FontWeight.bold : FontWeight.normal,
-      color: isHeader
-          ? Theme.of(context).colorScheme.primary
-          : Theme.of(context).colorScheme.onSurface,
+    final colorScheme = Theme.of(context).colorScheme;
+    final style = AppTheme.tabular(
+      TextStyle(
+        fontSize: 13,
+        fontWeight: isHeader ? FontWeight.w700 : FontWeight.w500,
+        color: isHeader
+            ? colorScheme.primary
+            : muted
+            ? colorScheme.onSurfaceVariant
+            : colorScheme.onSurface,
+      ),
     );
     return TableRow(
       children: [
         Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           child: Text(label, style: style),
         ),
         ...values.map(
           (v) => Padding(
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
             child: Center(child: Text(v, style: style)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  TableRow _buildScoreRow(BuildContext context, List<Hole> holes) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return TableRow(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          child: Text(
+            'Score',
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: colorScheme.onSurface,
+            ),
+          ),
+        ),
+        ...holes.map(
+          (hole) => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+            child: Center(
+              child: ScoreBadge(
+                score: hole.score,
+                par: hole.par,
+                size: 28,
+                fontSize: 13,
+              ),
+            ),
           ),
         ),
       ],
@@ -291,27 +395,31 @@ class _SummaryScreenState extends ConsumerState<SummaryScreen> {
     String label,
     List<bool?> values,
   ) {
+    final colorScheme = Theme.of(context).colorScheme;
     return TableRow(
       children: [
         Padding(
-          padding: const EdgeInsets.all(8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
           child: Text(
             label,
-            style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+            style: TextStyle(fontSize: 13, color: colorScheme.onSurfaceVariant),
           ),
         ),
         ...values.map(
           (v) => Padding(
-            padding: const EdgeInsets.all(8),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
             child: Center(
               child: v == null
-                  ? const Text('—')
+                  ? Text(
+                      '—',
+                      style: TextStyle(color: colorScheme.onSurfaceVariant),
+                    )
                   : Icon(
                       v ? Icons.check : Icons.close,
                       color: v
-                          ? Theme.of(context).colorScheme.primary
-                          : Theme.of(context).colorScheme.secondary,
-                      size: 18,
+                          ? colorScheme.primary
+                          : colorScheme.onSurfaceVariant,
+                      size: 16,
                     ),
             ),
           ),

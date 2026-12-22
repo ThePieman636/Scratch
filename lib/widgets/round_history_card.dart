@@ -1,5 +1,9 @@
 import 'package:flutter/material.dart';
+
 import '../models/round.dart';
+import '../theme/app_theme.dart';
+import 'ui/scratch_card.dart';
+import 'ui/scratch_logo.dart';
 
 class EmptyRoundsState extends StatelessWidget {
   final ColorScheme colorScheme;
@@ -10,18 +14,18 @@ class EmptyRoundsState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      child: ScratchCard(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.sports_golf, size: 56, color: colorScheme.secondary),
-            const SizedBox(height: 16),
+            const ScratchLogo(height: 40, opacity: 0.14),
+            const SizedBox(height: 18),
             Text(
               'No rounds yet',
               style: TextStyle(
                 fontSize: 18,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w700,
                 color: colorScheme.onSurface,
               ),
             ),
@@ -30,7 +34,11 @@ class EmptyRoundsState extends StatelessWidget {
               message ??
                   'Start your first round to see your scorecard history and stats here.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: colorScheme.secondary),
+              style: TextStyle(
+                fontSize: 14,
+                color: colorScheme.onSurfaceVariant,
+                height: 1.4,
+              ),
             ),
           ],
         ),
@@ -54,85 +62,96 @@ class RoundHistoryCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final scratchColors = ScratchColors.of(context);
     final holeLabel = round.length == RoundLength.nine ? '9 holes' : '18 holes';
+    final scoreColor = round.scoreToPar < 0
+        ? scratchColors.birdie
+        : round.scoreToPar == 0
+        ? colorScheme.onSurfaceVariant
+        : scratchColors.bogey;
 
-    return Material(
-      color: colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colorScheme.outline),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      round.courseName,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${_formatDate(round.datePlayed)} • $holeLabel',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: colorScheme.secondary,
-                      ),
-                    ),
-                  ],
+    return ScratchCard(
+      onTap: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  round.courseName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Text(
-                    '${round.totalScore}',
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.bold,
-                      color: colorScheme.onSurface,
-                    ),
+                const SizedBox(height: 4),
+                Text(
+                  '${_formatDate(round.datePlayed)} • $holeLabel',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colorScheme.onSurfaceVariant,
                   ),
-                  Text(
-                    _formatScoreToPar(round.scoreToPar),
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: round.scoreToPar <= 0
-                          ? colorScheme.primary
-                          : colorScheme.secondary,
-                    ),
-                  ),
-                ],
-              ),
-              if (onDelete != null) ...[
-                const SizedBox(width: 4),
-                IconButton(
-                  icon: Icon(
-                    Icons.delete_outline,
-                    color: colorScheme.secondary,
-                  ),
-                  tooltip: 'Delete round',
-                  onPressed: onDelete,
                 ),
-              ] else ...[
-                const SizedBox(width: 8),
-                Icon(Icons.chevron_right, color: colorScheme.secondary),
               ],
+            ),
+          ),
+          const SizedBox(width: 12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                '${round.totalScore}',
+                style: AppTheme.tabular(
+                  TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    height: 1.1,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 3),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                decoration: BoxDecoration(
+                  color: scoreColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: scoreColor.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  _formatScoreToPar(round.scoreToPar),
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: scoreColor,
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
-        ),
+          if (onDelete != null) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              icon: Icon(
+                Icons.delete_outline,
+                size: 20,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              tooltip: 'Delete round',
+              onPressed: onDelete,
+            ),
+          ] else ...[
+            const SizedBox(width: 8),
+            Icon(Icons.chevron_right, color: colorScheme.onSurfaceVariant),
+          ],
+        ],
       ),
     );
   }

@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../models/course.dart';
 import '../models/round.dart';
 import '../providers/round_provider.dart';
 import '../services/course_api_service.dart';
 import '../services/location_course_search_service.dart';
 import '../services/location_service.dart';
+import '../theme/app_theme.dart';
+import '../widgets/ui/scratch_card.dart';
+import '../widgets/ui/scratch_logo.dart';
 import 'scorecard_screen.dart';
 
 enum _NewRoundMode { search, custom }
@@ -439,12 +443,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         (_selectedCourse != null && !_isLoadingCourse);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('New Round'),
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        foregroundColor: colorScheme.onSurface,
-        elevation: 0,
-      ),
+      appBar: AppBar(title: const Text('New Round')),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -478,17 +477,8 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                     : _buildCourseSearchSection(colorScheme),
               ),
               const SizedBox(height: 16),
-              ElevatedButton(
+              FilledButton(
                 onPressed: canStart ? _startRound : null,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: colorScheme.primary,
-                  foregroundColor: colorScheme.onPrimary,
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                  textStyle: const TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
                 child: const Text('Start Round'),
               ),
             ],
@@ -508,7 +498,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
             Text(
               'Course Name',
               style: TextStyle(
-                fontSize: 16,
+                fontSize: 15,
                 fontWeight: FontWeight.w600,
                 color: colorScheme.onSurface,
               ),
@@ -519,10 +509,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
               textCapitalization: TextCapitalization.words,
               textInputAction: TextInputAction.done,
               onFieldSubmitted: (_) => _startRound(),
-              decoration: _inputDecoration(
-                colorScheme,
-                hintText: 'e.g. Pebble Beach',
-              ),
+              decoration: const InputDecoration(hintText: 'e.g. Pebble Beach'),
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
                   return 'Please enter a course name';
@@ -564,8 +551,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                 textCapitalization: TextCapitalization.words,
                 textInputAction: TextInputAction.search,
                 onSubmitted: (_) => _performUnifiedSearch(),
-                decoration: _inputDecoration(
-                  colorScheme,
+                decoration: const InputDecoration(
                   hintText: 'Search course, city, state, or ZIP...',
                 ),
               ),
@@ -577,21 +563,22 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
               onPressed: _isSearching ? null : _performNearMeSearch,
               icon: const Icon(Icons.my_location),
               style: IconButton.styleFrom(
-                minimumSize: const Size(48, 56),
+                foregroundColor: colorScheme.onSurface,
+                backgroundColor: colorScheme.surface,
+                side: BorderSide(color: colorScheme.outline),
+                minimumSize: const Size(48, 52),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),
               ),
             ),
             const SizedBox(width: 8),
-            ElevatedButton(
+            FilledButton(
               onPressed: _isSearching ? null : _performUnifiedSearch,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: colorScheme.primary,
-                foregroundColor: colorScheme.onPrimary,
+              style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
-                  vertical: 18,
+                  vertical: 15,
                 ),
               ),
               child: const Text('Search'),
@@ -633,7 +620,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
             style: TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
-              color: colorScheme.secondary,
+              color: colorScheme.onSurfaceVariant,
             ),
           ),
           const SizedBox(height: 8),
@@ -650,10 +637,24 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
 
     if (!_hasSearched) {
       return Center(
-        child: Text(
-          'Search by course name, city, state, or ZIP code — or tap Near Me to find nearby golf courses.',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: colorScheme.secondary, fontSize: 14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const ScratchLogo(height: 36, opacity: 0.12),
+              const SizedBox(height: 16),
+              Text(
+                'Search by course name, city, state, or ZIP code — or tap Near Me to find nearby golf courses.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: colorScheme.onSurfaceVariant,
+                  fontSize: 14,
+                  height: 1.4,
+                ),
+              ),
+            ],
+          ),
         ),
       );
     }
@@ -675,7 +676,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
               const SizedBox(height: 8),
               Text(
                 'Try a wider radius or enter a custom course.',
-                style: TextStyle(fontSize: 13, color: colorScheme.secondary),
+                style: TextStyle(
+                  fontSize: 13,
+                  color: colorScheme.onSurfaceVariant,
+                ),
               ),
               const SizedBox(height: 8),
               TextButton(
@@ -694,46 +698,53 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
           final course = _locationResults[index];
           final locationLabel = course.locationLabel;
           final distanceLabel = course.formattedDistance;
-          return Material(
-            color: colorScheme.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-              side: BorderSide(color: colorScheme.outline),
-            ),
-            child: ListTile(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              title: Text(
-                course.name,
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  color: colorScheme.onSurface,
+          return ScratchCard(
+            borderRadius: 14,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            onTap: () => _selectNearbyCourse(course),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        course.name,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                      if (locationLabel != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          locationLabel,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
                 ),
-              ),
-              subtitle: locationLabel != null
-                  ? Text(
-                      locationLabel,
-                      style: TextStyle(color: colorScheme.secondary),
-                    )
-                  : null,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (distanceLabel != null)
-                    Text(
-                      distanceLabel,
-                      style: TextStyle(
+                if (distanceLabel != null) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    distanceLabel,
+                    style: AppTheme.tabular(
+                      TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w600,
                         color: colorScheme.primary,
                       ),
                     ),
-                  const SizedBox(width: 4),
-                  Icon(Icons.chevron_right, color: colorScheme.secondary),
+                  ),
                 ],
-              ),
-              onTap: () => _selectNearbyCourse(course),
+                const SizedBox(width: 4),
+                Icon(Icons.chevron_right, color: colorScheme.onSurfaceVariant),
+              ],
             ),
           );
         },
@@ -769,31 +780,39 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       itemBuilder: (context, index) {
         final course = _apiResults[index];
         final locationLabel = course.location?.displayLabel;
-        return Material(
-          color: colorScheme.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-            side: BorderSide(color: colorScheme.outline),
-          ),
-          child: ListTile(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            title: Text(
-              course.displayName,
-              style: TextStyle(
-                fontWeight: FontWeight.w600,
-                color: colorScheme.onSurface,
+        return ScratchCard(
+          borderRadius: 14,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          onTap: () => _selectCourse(course),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      course.displayName,
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                    if (locationLabel != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        locationLabel,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-            ),
-            subtitle: locationLabel != null
-                ? Text(
-                    locationLabel,
-                    style: TextStyle(color: colorScheme.secondary),
-                  )
-                : null,
-            trailing: Icon(Icons.chevron_right, color: colorScheme.secondary),
-            onTap: () => _selectCourse(course),
+              Icon(Icons.chevron_right, color: colorScheme.onSurfaceVariant),
+            ],
           ),
         );
       },
@@ -801,13 +820,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
   }
 
   Widget _buildErrorCard(ColorScheme colorScheme, String message) {
-    return Container(
+    return ScratchCard(
+      borderRadius: 12,
       padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: colorScheme.surface,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colorScheme.error),
-      ),
+      borderColor: colorScheme.error.withValues(alpha: 0.7),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -841,13 +857,8 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: colorScheme.surface,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: colorScheme.primary),
-            ),
+          ScratchCard(
+            borderColor: colorScheme.primary,
             child: Row(
               children: [
                 Expanded(
@@ -858,7 +869,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                         course.displayName,
                         style: TextStyle(
                           fontSize: 18,
-                          fontWeight: FontWeight.bold,
+                          fontWeight: FontWeight.w700,
                           color: colorScheme.onSurface,
                         ),
                       ),
@@ -868,7 +879,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                           course.location!.displayLabel!,
                           style: TextStyle(
                             fontSize: 13,
-                            color: colorScheme.secondary,
+                            color: colorScheme.onSurfaceVariant,
                           ),
                         ),
                       ],
@@ -892,7 +903,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
           Text(
             'Tee Box',
             style: TextStyle(
-              fontSize: 16,
+              fontSize: 15,
               fontWeight: FontWeight.w600,
               color: colorScheme.onSurface,
             ),
@@ -902,7 +913,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
             Text(
               _selectedCourseNotice ??
                   'No tee box data available. Default pars will be used.',
-              style: TextStyle(color: colorScheme.secondary, fontSize: 14),
+              style: TextStyle(
+                color: colorScheme.onSurfaceVariant,
+                fontSize: 14,
+              ),
             )
           else
             Wrap(
@@ -921,7 +935,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
                     ? '${tee.teeName}$genderSuffix'
                     : '${tee.teeName}$genderSuffix • ${detailParts.join(' · ')}';
                 return ChoiceChip(
-                  label: Text(label),
+                  label: Text(
+                    label,
+                    style: AppTheme.tabular(const TextStyle()),
+                  ),
                   selected: isSelected,
                   onSelected: (_) => _selectTee(tee),
                 );
@@ -944,7 +961,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         Text(
           'Round Length',
           style: TextStyle(
-            fontSize: 16,
+            fontSize: 15,
             fontWeight: FontWeight.w600,
             color: colorScheme.onSurface,
           ),
@@ -970,29 +987,6 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
           },
         ),
       ],
-    );
-  }
-
-  InputDecoration _inputDecoration(
-    ColorScheme colorScheme, {
-    required String hintText,
-  }) {
-    return InputDecoration(
-      hintText: hintText,
-      filled: true,
-      fillColor: colorScheme.surface,
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colorScheme.outline),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colorScheme.outline),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide(color: colorScheme.primary, width: 2),
-      ),
     );
   }
 }

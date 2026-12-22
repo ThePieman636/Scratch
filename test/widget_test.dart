@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
@@ -17,7 +18,11 @@ import 'package:scratch/models/round.dart';
 import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_course_search_service.dart';
 import 'package:scratch/services/location_service.dart';
+import 'package:scratch/theme/app_theme.dart';
 import 'package:scratch/widgets/hole_map_view.dart';
+import 'package:scratch/widgets/ui/glass_surface.dart';
+import 'package:scratch/widgets/ui/score_badge.dart';
+import 'package:scratch/widgets/ui/scratch_logo.dart';
 
 class _OfflineTileProvider extends TileProvider {
   @override
@@ -54,6 +59,10 @@ class _FakeLocationService extends LocationService {
 }
 
 void main() {
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
   testWidgets(
     'Custom course flow: start round, score hole, save to history, view read-only summary, and delete',
     (WidgetTester tester) async {
@@ -79,8 +88,14 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Starts on HomeScreen with empty state.
-      expect(find.text('Scratch'), findsOneWidget);
+      // Starts on HomeScreen with ScratchLogo in AppBar and empty state watermark.
+      expect(
+        find.descendant(
+          of: find.byType(AppBar),
+          matching: find.byType(ScratchLogo),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('No rounds yet'), findsOneWidget);
       expect(find.text('Start New Round'), findsOneWidget);
 
@@ -631,7 +646,7 @@ void main() {
         find.widgetWithText(TextFormField, 'Target yds (opt.)'),
         '105',
       );
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Add Custom Club'));
+      await tester.tap(find.widgetWithText(FilledButton, 'Add Custom Club'));
       await tester.pumpAndSettle();
 
       // Close sheet and verify grouped clubs render on MyBagScreen.
@@ -1221,6 +1236,95 @@ void main() {
       expect(mapWidget.fallbackLatitude, closeTo(37.1300, 1e-4));
       expect(mapWidget.fallbackLongitude, closeTo(-93.3300, 1e-4));
       expect(mapWidget.totalHoles, 9);
+    },
+  );
+
+  testWidgets(
+    'Carbon & White design system: ThemeMode.dark tokens, ScratchColors, ScoreBadge, ScratchLogo, and GlassSurface HUD',
+    (WidgetTester tester) async {
+      final seededRepo = InMemoryRoundRepository(
+        initialRounds: [
+          Round(
+            id: 'r-brand',
+            courseName: 'Carbon Links',
+            datePlayed: DateTime.utc(2026, 12, 22),
+            length: RoundLength.nine,
+            holes: const [
+              Hole(number: 1, par: 5, score: 3), // Eagle
+              Hole(number: 2, par: 4, score: 3), // Birdie
+              Hole(number: 3, par: 4, score: 4), // Par
+              Hole(number: 4, par: 4, score: 5), // Bogey
+              Hole(number: 5, par: 4, score: 6), // Double+
+            ],
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(seededRepo),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(_FakeLocationService()),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // App defaults to Carbon & White dark theme with exact semantic tokens.
+      final materialApp = tester.widget<MaterialApp>(find.byType(MaterialApp));
+      expect(materialApp.themeMode, ThemeMode.dark);
+      expect(AppTheme.dark.scaffoldBackgroundColor, const Color(0xFF060708));
+      expect(AppTheme.dark.colorScheme.surface, const Color(0xFF111315));
+      expect(
+        AppTheme.dark.colorScheme.surfaceContainerHigh,
+        const Color(0xFF1A1D21),
+      );
+      expect(AppTheme.dark.colorScheme.outline, const Color(0xFF24282E));
+      expect(AppTheme.dark.colorScheme.primary, const Color(0xFF10B981));
+      expect(AppTheme.dark.colorScheme.secondary, const Color(0xFFE5B84B));
+      expect(AppTheme.light.scaffoldBackgroundColor, const Color(0xFFF6F6F4));
+      expect(AppTheme.light.colorScheme.primary, const Color(0xFF0D8A5E));
+
+      final ext = AppTheme.dark.extension<ScratchColors>();
+      expect(ext, isNotNull);
+      expect(ext!.eagle, const Color(0xFFE5B84B));
+      expect(ext.birdie, const Color(0xFF10B981));
+
+      // HomeScreen header uses ScratchLogo.
+      expect(find.byType(ScratchLogo), findsOneWidget);
+
+      // SummaryScreen displays ScratchLogo header and ScoreBadge for all holes.
+      await tester.tap(find.text('Carbon Links'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ScratchLogo), findsOneWidget);
+      expect(find.byType(ScoreBadge), findsNWidgets(5));
+
+      // Return Home and launch an active round to verify GlassSurface HUD & floating dock.
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Glass HUD Links');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GlassSurface), findsAtLeastNWidgets(4));
+      expect(
+        find.byKey(const ValueKey('scorecard-bottom-bar')),
+        findsOneWidget,
+      );
     },
   );
 }

@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../models/user_club.dart';
 import '../providers/user_clubs_provider.dart';
+import '../theme/app_theme.dart';
+import '../widgets/ui/scratch_card.dart';
+import '../widgets/ui/scratch_logo.dart';
 
 Future<void> showAddClubsSheet(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -25,30 +29,32 @@ class MyBagScreen extends ConsumerWidget {
       appBar: AppBar(
         title: Row(
           children: [
-            const Text('My Bag', style: TextStyle(fontWeight: FontWeight.bold)),
+            const Text('My Bag'),
             if (clubCount > 0) ...[
               const SizedBox(width: 8),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: colorScheme.primary.withValues(alpha: 0.35),
+                  ),
                 ),
                 child: Text(
                   '$clubCount',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: colorScheme.primary,
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.primary,
+                    ),
                   ),
                 ),
               ),
             ],
           ],
         ),
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        foregroundColor: colorScheme.onSurface,
-        elevation: 0,
         actions: [
           IconButton(
             icon: const Icon(Icons.refresh),
@@ -59,8 +65,6 @@ class MyBagScreen extends ConsumerWidget {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => showAddClubsSheet(context),
-        backgroundColor: colorScheme.primary,
-        foregroundColor: colorScheme.onPrimary,
         icon: const Icon(Icons.add),
         label: const Text('Add Clubs'),
       ),
@@ -70,19 +74,21 @@ class MyBagScreen extends ConsumerWidget {
           error: (error, _) => Center(
             child: Padding(
               padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    'Could not load your bag.',
-                    style: TextStyle(color: colorScheme.error),
-                  ),
-                  const SizedBox(height: 12),
-                  OutlinedButton(
-                    onPressed: () => ref.invalidate(userClubsProvider),
-                    child: const Text('Retry'),
-                  ),
-                ],
+              child: ScratchCard(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Could not load your bag.',
+                      style: TextStyle(color: colorScheme.error),
+                    ),
+                    const SizedBox(height: 12),
+                    OutlinedButton(
+                      onPressed: () => ref.invalidate(userClubsProvider),
+                      child: const Text('Retry'),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -100,13 +106,13 @@ class MyBagScreen extends ConsumerWidget {
 
               groupedSections.add(
                 Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 8),
+                  padding: const EdgeInsets.only(top: 14, bottom: 8),
                   child: Text(
                     category.displayLabel,
                     style: TextStyle(
-                      fontSize: 15,
+                      fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
+                      letterSpacing: 0.8,
                       color: colorScheme.primary,
                     ),
                   ),
@@ -253,7 +259,7 @@ class _EditTargetYardageDialogState extends State<_EditTargetYardageDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
-        ElevatedButton(onPressed: _save, child: const Text('Save')),
+        FilledButton(onPressed: _save, child: const Text('Save')),
       ],
     );
   }
@@ -269,25 +275,19 @@ class _EmptyBagState extends StatelessWidget {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
-        child: Container(
-          width: double.infinity,
+        child: ScratchCard(
           padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-          decoration: BoxDecoration(
-            color: colorScheme.surface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: colorScheme.outline),
-          ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.sports_golf, size: 56, color: colorScheme.primary),
-              const SizedBox(height: 16),
+              const ScratchLogo(height: 40, opacity: 0.14),
+              const SizedBox(height: 18),
               Text(
                 'Your bag is empty',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 20,
-                  fontWeight: FontWeight.bold,
+                  fontWeight: FontWeight.w700,
                   color: colorScheme.onSurface,
                 ),
               ),
@@ -295,7 +295,11 @@ class _EmptyBagState extends StatelessWidget {
               Text(
                 'Tap Add Clubs to build your custom bag and track target yardages.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: colorScheme.secondary),
+                style: TextStyle(
+                  fontSize: 14,
+                  color: colorScheme.onSurfaceVariant,
+                  height: 1.4,
+                ),
               ),
             ],
           ),
@@ -316,72 +320,65 @@ class _ClubCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
 
-    return Material(
-      color: colorScheme.surface,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: BorderSide(color: colorScheme.outline),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: onEditYardage,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      club.name,
-                      style: TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      club.targetYardage != null
-                          ? '${club.targetYardage} yds'
-                          : 'Set target yardage',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: club.targetYardage != null
-                            ? FontWeight.w600
-                            : FontWeight.normal,
-                        color: club.targetYardage != null
-                            ? colorScheme.primary
-                            : colorScheme.secondary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              if (onEditYardage != null)
-                IconButton(
-                  icon: Icon(
-                    Icons.edit_outlined,
-                    size: 20,
-                    color: colorScheme.secondary,
+    return ScratchCard(
+      borderRadius: 14,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      onTap: onEditYardage,
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  club.name,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
                   ),
-                  tooltip: 'Edit yardage',
-                  onPressed: onEditYardage,
                 ),
-              if (onDelete != null)
-                IconButton(
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: 20,
-                    color: colorScheme.secondary,
+                const SizedBox(height: 2),
+                Text(
+                  club.targetYardage != null
+                      ? '${club.targetYardage} yds'
+                      : 'Set target yardage',
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 13,
+                      fontWeight: club.targetYardage != null
+                          ? FontWeight.w600
+                          : FontWeight.normal,
+                      color: club.targetYardage != null
+                          ? colorScheme.primary
+                          : colorScheme.onSurfaceVariant,
+                    ),
                   ),
-                  tooltip: 'Delete club',
-                  onPressed: onDelete,
                 ),
-            ],
+              ],
+            ),
           ),
-        ),
+          if (onEditYardage != null)
+            IconButton(
+              icon: Icon(
+                Icons.edit_outlined,
+                size: 20,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              tooltip: 'Edit yardage',
+              onPressed: onEditYardage,
+            ),
+          if (onDelete != null)
+            IconButton(
+              icon: Icon(
+                Icons.delete_outline,
+                size: 20,
+                color: colorScheme.onSurfaceVariant,
+              ),
+              tooltip: 'Delete club',
+              onPressed: onDelete,
+            ),
+        ],
       ),
     );
   }
@@ -476,7 +473,7 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(16, 16, 16, 16 + bottomInset),
+      padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomInset),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -488,7 +485,7 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
                   'Add Clubs',
                   style: TextStyle(
                     fontSize: 20,
-                    fontWeight: FontWeight.bold,
+                    fontWeight: FontWeight.w700,
                     color: colorScheme.onSurface,
                   ),
                 ),
@@ -501,7 +498,10 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
             ),
             Text(
               'Tap presets to quickly add or remove clubs from your bag.',
-              style: TextStyle(fontSize: 13, color: colorScheme.secondary),
+              style: TextStyle(
+                fontSize: 13,
+                color: colorScheme.onSurfaceVariant,
+              ),
             ),
             if (_sheetError != null) ...[
               const SizedBox(height: 8),
@@ -528,8 +528,8 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
               }).toList(),
             ),
             const SizedBox(height: 20),
-            Divider(color: colorScheme.outline),
-            const SizedBox(height: 12),
+            const Divider(),
+            const SizedBox(height: 14),
             Text(
               'Add Custom Club',
               style: TextStyle(
@@ -550,7 +550,6 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
                     decoration: const InputDecoration(
                       labelText: 'Club Name',
                       hintText: 'e.g. 2i, 56° Wedge, Mini Driver',
-                      border: OutlineInputBorder(),
                     ),
                     validator: (value) {
                       if (value == null || value.trim().isEmpty) {
@@ -568,7 +567,6 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
                           initialValue: _selectedCategory,
                           decoration: const InputDecoration(
                             labelText: 'Category',
-                            border: OutlineInputBorder(),
                           ),
                           items: ClubCategory.values
                               .map(
@@ -593,7 +591,6 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
                           decoration: const InputDecoration(
                             labelText: 'Target yds (opt.)',
                             hintText: 'e.g. 210',
-                            border: OutlineInputBorder(),
                           ),
                           validator: (value) {
                             final trimmed = value?.trim() ?? '';
@@ -608,14 +605,9 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
-                  ElevatedButton(
+                  const SizedBox(height: 14),
+                  FilledButton(
                     onPressed: _isAddingCustom ? null : _submitCustomClub,
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: colorScheme.primary,
-                      foregroundColor: colorScheme.onPrimary,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                    ),
                     child: const Text('Add Custom Club'),
                   ),
                 ],
