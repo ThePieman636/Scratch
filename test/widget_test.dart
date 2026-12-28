@@ -19,6 +19,7 @@ import 'package:scratch/models/round.dart';
 import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_course_search_service.dart';
 import 'package:scratch/services/location_service.dart';
+import 'package:scratch/services/osm_hole_import_service.dart';
 import 'package:scratch/theme/app_theme.dart';
 import 'package:scratch/widgets/hole_map_view.dart';
 import 'package:scratch/widgets/ui/glass_surface.dart';
@@ -1564,6 +1565,113 @@ void main() {
       // Green and Tee markers are cleanly separated vertically inside the viewport.
       expect(teeCenter.dy - greenCenter.dy, greaterThan(160.0));
       expect(playerCenter.dy, greaterThan(greenCenter.dy));
+    },
+  );
+
+  testWidgets(
+    'HoleMapView auto-imports OSM tee & green pins with Auto-mapped badge and allows manual pin override offline',
+    (WidgetTester tester) async {
+      final pinRepo = InMemoryHolePinRepository();
+      final osmPayload = {
+        'elements': [
+          {
+            'type': 'way',
+            'id': 901,
+            'tags': {'golf': 'hole', 'ref': '1', 'par': '4'},
+            'geometry': [
+              {'lat': 37.1975, 'lon': -93.3000},
+              {'lat': 37.2001, 'lon': -93.2999},
+            ],
+          },
+          {
+            'type': 'way',
+            'id': 902,
+            'tags': {'golf': 'green'},
+            'geometry': [
+              {'lat': 37.2000, 'lon': -93.3002},
+              {'lat': 37.2000, 'lon': -93.2996},
+              {'lat': 37.2004, 'lon': -93.2996},
+              {'lat': 37.2004, 'lon': -93.3002},
+              {'lat': 37.2000, 'lon': -93.3002},
+            ],
+          },
+        ],
+      };
+
+      final osmService = OsmHoleImportService(
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(osmPayload), 200),
+        ),
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 37.1982, longitude: -93.2999),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            osmHoleImportServiceProvider.overrideWithValue(osmService),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'osm auto links',
+                holeNumber: 1,
+                holePar: 4,
+                totalHoles: 9,
+                fallbackLatitude: 37.1990,
+                fallbackLongitude: -93.3000,
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Auto-imported tee & green pins render alongside the subtle Auto-mapped badge.
+      expect(find.byKey(const ValueKey('hole-map-tee-marker')), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-auto-mapped-badge')),
+        findsOneWidget,
+      );
+      expect(find.text('Auto-mapped'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('hole-map-front-back-hud')),
+        findsOneWidget,
+      );
+      expect(find.text('TO GREEN'), findsOneWidget);
+
+      // Manually placing the green pin persists to HolePinRepository and clears Auto-mapped.
+      await tester.tap(find.byTooltip('Set Green'));
+      await tester.pumpAndSettle();
+      expect(find.text('Tap map to place Green pin'), findsOneWidget);
+
+      final mapRect = tester.getRect(find.byType(FlutterMap));
+      await tester.tapAt(Offset(mapRect.center.dx, mapRect.top + 220));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tap map to place Green pin'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hole-map-auto-mapped-badge')),
+        findsNothing,
+      );
+      final savedPins = await pinRepo.fetchPinsForCourse('osm auto links');
+      expect(savedPins.containsKey(1), isTrue);
+      expect(savedPins[1]!.hasGreen, isTrue);
+      expect(savedPins[1]!.hasTee, isTrue);
     },
   );
 }

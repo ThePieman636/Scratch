@@ -80,11 +80,23 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   void initState() {
     super.initState();
     _startGpsStream();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _triggerOsmHoleImportIfAvailable();
+    });
   }
 
   @override
   void didUpdateWidget(covariant HoleMapView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final coordsChanged =
+        oldWidget.courseKey != widget.courseKey ||
+        oldWidget.fallbackLatitude != widget.fallbackLatitude ||
+        oldWidget.fallbackLongitude != widget.fallbackLongitude;
+    if (coordsChanged) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _triggerOsmHoleImportIfAvailable();
+      });
+    }
     if (oldWidget.holeNumber != widget.holeNumber ||
         oldWidget.courseKey != widget.courseKey) {
       setState(() {
@@ -103,6 +115,22 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         _frameHole(pin, animate: true);
       });
     }
+  }
+
+  void _triggerOsmHoleImportIfAvailable() {
+    if (!mounted) return;
+    final lat = widget.fallbackLatitude;
+    final lng = widget.fallbackLongitude;
+    if (lat == null || lng == null) return;
+    unawaited(
+      ref
+          .read(courseHolePinsProvider(widget.courseKey).notifier)
+          .importOsmPinsIfNeeded(
+            latitude: lat,
+            longitude: lng,
+            expectedHoles: widget.totalHoles ?? 18,
+          ),
+    );
   }
 
   @override
@@ -374,6 +402,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     final scratchColors = ScratchColors.of(context);
     final pinsAsync = ref.watch(courseHolePinsProvider(widget.courseKey));
     final pin = pinsAsync.value?[widget.holeNumber];
+    final pinSource = ref.watch(
+      holePinSourceProvider((
+        courseKey: widget.courseKey,
+        holeNumber: widget.holeNumber,
+      )),
+    );
     final tileProvider = ref.watch(holeMapTileProviderProvider);
 
     // Frame smoothly once saved pins finish loading for the current hole.
@@ -399,6 +433,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         ? pin!.distanceToGreenYards(_playerPosition!)
         : null;
     final int? teeToGreenDistance = pin?.teeToGreenYards;
+    final int? frontDistanceYards = lineOrigin != null
+        ? pin?.distanceToGreenFrontYards(lineOrigin)
+        : null;
+    final int? backDistanceYards = lineOrigin != null
+        ? pin?.distanceToGreenBackYards(lineOrigin)
+        : null;
 
     final markers = <Marker>[
       if (teePos != null)
@@ -459,6 +499,10 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     ];
 
     final showGpsChip = _gpsStatusMessage != null && !_gpsWarningDismissed;
+    final showAutoMappedBadge =
+        (pinSource == HolePinSource.osmAutoImport ||
+            pinSource == HolePinSource.mixed) &&
+        _placementMode == _PinPlacementMode.none;
     final topSafePadding = MediaQuery.paddingOf(context).top;
 
     return Stack(
@@ -530,6 +574,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
                   ],
                 ),
               ),
+              if (showAutoMappedBadge) ...[
+                const SizedBox(height: 6),
+                const _AutoMappedBadge(
+                  key: ValueKey('hole-map-auto-mapped-badge'),
+                ),
+              ],
               if (_placementMode != _PinPlacementMode.none) ...[
                 const SizedBox(height: 8),
                 _PlacementChip(
@@ -570,6 +620,8 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
           child: _LiveYardageCard(
             liveDistanceToGreen: liveDistanceToGreen,
             teeToGreenDistance: teeToGreenDistance,
+            frontDistanceYards: frontDistanceYards,
+            backDistanceYards: backDistanceYards,
             hasGreenPin: greenPos != null,
             onTapSetFlag: greenPos == null
                 ? () => _togglePlacementMode(_PinPlacementMode.setGreen)
@@ -712,15 +764,48 @@ class _TopHolePill extends StatelessWidget {
   }
 }
 
+class _AutoMappedBadge extends StatelessWidget {
+  const _AutoMappedBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(14),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.auto_awesome, size: 12, color: colorScheme.primary),
+          const SizedBox(width: 5),
+          const Text(
+            'Auto-mapped',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: Colors.white70,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class _LiveYardageCard extends StatelessWidget {
   final int? liveDistanceToGreen;
   final int? teeToGreenDistance;
+  final int? frontDistanceYards;
+  final int? backDistanceYards;
   final bool hasGreenPin;
   final VoidCallback? onTapSetFlag;
 
   const _LiveYardageCard({
     required this.liveDistanceToGreen,
     required this.teeToGreenDistance,
+    this.frontDistanceYards,
+    this.backDistanceYards,
     required this.hasGreenPin,
     required this.onTapSetFlag,
   });
@@ -749,6 +834,12 @@ class _LiveYardageCard extends StatelessWidget {
       labelText = 'Set Flag';
       labelColor = Colors.white70;
     }
+
+    final showFrontBack =
+        frontDistanceYards != null &&
+        backDistanceYards != null &&
+        (liveDistanceToGreen != null || teeToGreenDistance != null) &&
+        (backDistanceYards! - frontDistanceYards!).abs() >= 2;
 
     return GlassSurface(
       borderRadius: BorderRadius.circular(20),
@@ -797,6 +888,21 @@ class _LiveYardageCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (showFrontBack) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'F ${frontDistanceYards}y · B ${backDistanceYards}y',
+                  key: const ValueKey('hole-map-front-back-hud'),
+                  style: AppTheme.tabular(
+                    const TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white60,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),

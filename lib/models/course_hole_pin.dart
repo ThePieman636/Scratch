@@ -3,6 +3,9 @@ import 'package:latlong2/latlong.dart';
 
 import '../services/location_service.dart';
 
+/// Origin of the active pin coordinates displayed for a hole.
+enum HolePinSource { manual, osmAutoImport, mixed }
+
 /// Returns a normalized course identifier used as `course_key` in Supabase:
 /// uses [courseId] if non-empty, otherwise falls back to trimmed lowercase [courseName].
 String normalizeCourseKey({String? courseId, required String courseName}) {
@@ -36,6 +39,16 @@ class CourseHolePin {
   final String? updatedBy;
   final DateTime updatedAt;
 
+  /// In-memory metadata tracking whether the tee/green pins were auto-imported
+  /// from OpenStreetMap rather than manually saved to Supabase.
+  final bool isTeeAutoImported;
+  final bool isGreenAutoImported;
+
+  /// Optional front/back green coordinates computed from a snapped OSM green
+  /// polygon along the tee-to-green bearing (in-memory only).
+  final LatLng? greenFrontPosition;
+  final LatLng? greenBackPosition;
+
   CourseHolePin({
     this.id,
     required this.courseKey,
@@ -46,6 +59,10 @@ class CourseHolePin {
     this.greenLng,
     this.updatedBy,
     DateTime? updatedAt,
+    this.isTeeAutoImported = false,
+    this.isGreenAutoImported = false,
+    this.greenFrontPosition,
+    this.greenBackPosition,
   }) : updatedAt = updatedAt ?? DateTime.now().toUtc();
 
   bool get hasTee => teeLat != null && teeLng != null;
@@ -53,6 +70,24 @@ class CourseHolePin {
 
   LatLng? get teePosition => hasTee ? LatLng(teeLat!, teeLng!) : null;
   LatLng? get greenPosition => hasGreen ? LatLng(greenLat!, greenLng!) : null;
+
+  bool get isAutoImported =>
+      (hasTee && isTeeAutoImported) || (hasGreen && isGreenAutoImported);
+
+  HolePinSource get pinSource {
+    final teeAuto = hasTee && isTeeAutoImported;
+    final greenAuto = hasGreen && isGreenAutoImported;
+    final teeManual = hasTee && !isTeeAutoImported;
+    final greenManual = hasGreen && !isGreenAutoImported;
+
+    if ((teeAuto || greenAuto) && (teeManual || greenManual)) {
+      return HolePinSource.mixed;
+    }
+    if (teeAuto || greenAuto) {
+      return HolePinSource.osmAutoImport;
+    }
+    return HolePinSource.manual;
+  }
 
   /// Distance in yards from Tee pin to Green pin when both pins are set.
   int? get teeToGreenYards {
@@ -76,6 +111,30 @@ class CourseHolePin {
     );
   }
 
+  /// Distance in yards from [from] to the front edge of the green when available.
+  int? distanceToGreenFrontYards(LatLng from) {
+    final front = greenFrontPosition;
+    if (front == null) return null;
+    return calculateYardageBetween(
+      startLat: from.latitude,
+      startLng: from.longitude,
+      endLat: front.latitude,
+      endLng: front.longitude,
+    );
+  }
+
+  /// Distance in yards from [from] to the back edge of the green when available.
+  int? distanceToGreenBackYards(LatLng from) {
+    final back = greenBackPosition;
+    if (back == null) return null;
+    return calculateYardageBetween(
+      startLat: from.latitude,
+      startLng: from.longitude,
+      endLat: back.latitude,
+      endLng: back.longitude,
+    );
+  }
+
   CourseHolePin copyWith({
     String? id,
     String? courseKey,
@@ -88,6 +147,11 @@ class CourseHolePin {
     bool clearGreen = false,
     String? updatedBy,
     DateTime? updatedAt,
+    bool? isTeeAutoImported,
+    bool? isGreenAutoImported,
+    LatLng? greenFrontPosition,
+    LatLng? greenBackPosition,
+    bool clearGreenBounds = false,
   }) {
     return CourseHolePin(
       id: id ?? this.id,
@@ -99,6 +163,18 @@ class CourseHolePin {
       greenLng: clearGreen ? null : (greenLng ?? this.greenLng),
       updatedBy: updatedBy ?? this.updatedBy,
       updatedAt: updatedAt ?? this.updatedAt,
+      isTeeAutoImported: clearTee
+          ? false
+          : (isTeeAutoImported ?? this.isTeeAutoImported),
+      isGreenAutoImported: clearGreen
+          ? false
+          : (isGreenAutoImported ?? this.isGreenAutoImported),
+      greenFrontPosition: (clearGreen || clearGreenBounds)
+          ? null
+          : (greenFrontPosition ?? this.greenFrontPosition),
+      greenBackPosition: (clearGreen || clearGreenBounds)
+          ? null
+          : (greenBackPosition ?? this.greenBackPosition),
     );
   }
 
