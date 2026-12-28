@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/material.dart';
@@ -75,7 +74,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   _PinPlacementMode _placementMode = _PinPlacementMode.none;
   bool _isSavingPin = false;
   bool _isMapReady = false;
-  bool _hasCenteredForCurrentHole = false;
+  bool _hasFramedPinsForCurrentHole = false;
 
   @override
   void initState() {
@@ -91,7 +90,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
       setState(() {
         _placementMode = _PinPlacementMode.none;
         _pinErrorMessage = null;
-        _hasCenteredForCurrentHole = false;
+        _hasFramedPinsForCurrentHole = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -144,11 +143,22 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
                 holeNumber: widget.holeNumber,
               )),
             );
-            // Frame once GPS arrives if we haven't framed yet, or if green is
-            // set without a tee pin so we can now align player -> green.
+            // Frame once GPS arrives if pins haven't been framed yet, if green
+            // is set without a tee pin, or if the player is actively on-hole.
             final canAlignPlayerToGreen =
                 pin != null && pin.hasGreen && !pin.hasTee;
-            if (!_hasCenteredForCurrentHole || canAlignPlayerToGreen) {
+            final playerOnCurrentHole =
+                pin != null &&
+                pin.hasTee &&
+                pin.hasGreen &&
+                isPlayerOnHole(
+                  player: nextPos,
+                  tee: pin.teePosition!,
+                  green: pin.greenPosition!,
+                );
+            if (!_hasFramedPinsForCurrentHole ||
+                canAlignPlayerToGreen ||
+                playerOnCurrentHole) {
               _frameHole(pin, animate: true);
             }
           }
@@ -176,12 +186,10 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   }
 
   EdgeInsets _buildCameraFitPadding() {
-    final mediaPadding = MediaQuery.paddingOf(context);
-    return EdgeInsets.only(
-      top: math.max(100.0, mediaPadding.top + 88.0),
-      bottom: math.max(120.0, widget.bottomHudPadding + 40.0),
-      left: 40.0,
-      right: 60.0,
+    return buildHoleCameraFitPadding(
+      mediaPadding: MediaQuery.paddingOf(context),
+      bottomHudPadding: widget.bottomHudPadding,
+      viewportSize: MediaQuery.sizeOf(context),
     );
   }
 
@@ -206,9 +214,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     final plan = _resolvePlan(pin, preferPlayerOrigin: preferPlayerOrigin);
     _applyCameraPlan(plan, animate: animate);
     if (pin != null && (pin.hasGreen || pin.hasTee)) {
-      _hasCenteredForCurrentHole = true;
-    } else if (_playerPosition != null) {
-      _hasCenteredForCurrentHole = true;
+      _hasFramedPinsForCurrentHole = true;
     }
   }
 
@@ -218,14 +224,11 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
 
     try {
       final currentCamera = _mapController.camera;
-      final CameraFit? cameraFit = plan.bounds != null
-          ? CameraFit.bounds(
-              bounds: plan.bounds!,
-              padding: _buildCameraFitPadding(),
-              maxZoom: 18.5,
-              minZoom: 14.0,
-            )
-          : null;
+      final CameraFit? cameraFit = plan.toCameraFit(
+        padding: _buildCameraFitPadding(),
+        maxZoom: holeMapAutoFitMaxZoom,
+        minZoom: holeMapAutoFitMinZoom,
+      );
 
       if (!animate) {
         if (cameraFit != null) {
@@ -377,7 +380,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     ref.listen<AsyncValue<Map<int, CourseHolePin>>>(
       courseHolePinsProvider(widget.courseKey),
       (previous, next) {
-        if (!_hasCenteredForCurrentHole && _isMapReady) {
+        if (!_hasFramedPinsForCurrentHole && _isMapReady) {
           final loadedPin = next.value?[widget.holeNumber];
           if (loadedPin != null && (loadedPin.hasGreen || loadedPin.hasTee)) {
             _frameHole(loadedPin, animate: true);
@@ -469,7 +472,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
               initialZoom: initialPlan.zoom,
               initialRotation: initialPlan.rotationDegrees,
               minZoom: 3.0,
-              maxZoom: 19.0,
+              maxZoom: holeMapMaxZoom,
               onMapReady: () {
                 _isMapReady = true;
                 final currentPin = ref.read(
@@ -486,6 +489,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
               TileLayer(
                 urlTemplate: esriWorldImageryUrlTemplate,
                 userAgentPackageName: 'com.scratch.golf',
+                maxNativeZoom: holeMapTileMaxNativeZoom,
                 tileProvider: tileProvider,
               ),
               if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
