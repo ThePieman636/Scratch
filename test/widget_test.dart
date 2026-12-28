@@ -16,6 +16,7 @@ import 'package:scratch/main.dart';
 import 'package:scratch/models/course_hole_pin.dart';
 import 'package:scratch/models/hole.dart';
 import 'package:scratch/models/round.dart';
+import 'package:scratch/models/user_club.dart';
 import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_course_search_service.dart';
 import 'package:scratch/services/location_service.dart';
@@ -1672,6 +1673,254 @@ void main() {
       expect(savedPins.containsKey(1), isTrue);
       expect(savedPins[1]!.hasGreen, isTrue);
       expect(savedPins[1]!.hasTee, isTrue);
+    },
+  );
+
+  testWidgets(
+    'HoleMapView tap-to-measure reticle moves/clears with My Bag club badge and toggles distance arcs without breaking manual pin placement',
+    (WidgetTester tester) async {
+      // ~380-yard Northbound Par 4 (tee at 36.5660 -> green at 36.56913)
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'reticle-pin-1',
+            courseKey: 'reticle links',
+            holeNumber: 1,
+            teeLat: 36.5660,
+            teeLng: -121.9490,
+            greenLat: 36.56913,
+            greenLng: -121.9490,
+          ),
+        ],
+      );
+      // Seed My Bag with closely spaced yardages so any fairway tap matches a club
+      final clubRepo = InMemoryUserClubRepository(
+        initialClubs: [
+          UserClub(
+            id: 'bag-pw',
+            name: 'PW',
+            category: ClubCategory.wedge,
+            sortOrder: 150,
+            targetYardage: 130,
+          ),
+          UserClub(
+            id: 'bag-8i',
+            name: '8i',
+            category: ClubCategory.iron,
+            sortOrder: 130,
+            targetYardage: 155,
+          ),
+          UserClub(
+            id: 'bag-6i',
+            name: '6i',
+            category: ClubCategory.iron,
+            sortOrder: 110,
+            targetYardage: 180,
+          ),
+          UserClub(
+            id: 'bag-4h',
+            name: '4H',
+            category: ClubCategory.hybrid,
+            sortOrder: 60,
+            targetYardage: 205,
+          ),
+          UserClub(
+            id: 'bag-3w',
+            name: '3W',
+            category: ClubCategory.wood,
+            sortOrder: 20,
+            targetYardage: 230,
+          ),
+        ],
+      );
+      // Player standing near tee box (on-hole)
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5661, longitude: -121.9490),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            userClubRepositoryProvider.overrideWithValue(clubRepo),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'reticle links',
+                holeNumber: 1,
+                holePar: 4,
+                holeYardage: 380,
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Initially: no reticle, no distance arcs.
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-clear-target-chip')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-100')),
+        findsNothing,
+      );
+
+      // Tap center of fairway -> places Target Reticle, inline carry + approach badges, and Clear Target chip.
+      final mapRect = tester.getRect(find.byType(FlutterMap));
+      final firstTap = Offset(mapRect.center.dx, mapRect.center.dy);
+      await tester.tapAt(firstTap);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-carry-badge')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-approach-badge')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-clear-target-chip')),
+        findsOneWidget,
+      );
+      expect(find.text('Clear Target'), findsOneWidget);
+
+      // Verify carry badge displays yardage + matched club from My Bag (e.g. "180y · 6i").
+      final carryTextWidget = tester.widget<Text>(
+        find.descendant(
+          of: find.byKey(const ValueKey('hole-map-carry-badge')),
+          matching: find.byType(Text),
+        ),
+      );
+      expect(carryTextWidget.data, contains('y · '));
+
+      final firstReticleCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+      );
+
+      // Tapping a new fairway spot moves the Target Reticle smoothly.
+      await tester.tapAt(Offset(mapRect.center.dx, mapRect.center.dy - 60));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      final movedReticleCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+      );
+      expect(movedReticleCenter.dy, lessThan(firstReticleCenter.dy - 20));
+
+      // Tapping "Clear Target" dismisses the reticle and inline measurement badges.
+      await tester.tap(
+        find.byKey(const ValueKey('hole-map-clear-target-chip')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsNothing,
+      );
+      expect(find.byKey(const ValueKey('hole-map-carry-badge')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hole-map-approach-badge')),
+        findsNothing,
+      );
+
+      // Tap map again, then tap directly on reticle to dismiss.
+      await tester.tapAt(firstTap);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byKey(const ValueKey('hole-map-target-reticle')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsNothing,
+      );
+
+      // Toggle concentric Distance Arcs ON -> renders 100y, 150y, 200y labels.
+      await tester.tap(find.byKey(const ValueKey('hole-map-arcs-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-100')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-150')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-200')),
+        findsOneWidget,
+      );
+      expect(find.text('100y'), findsOneWidget);
+      expect(find.text('150y'), findsOneWidget);
+      expect(find.text('200y'), findsOneWidget);
+
+      // Toggle Distance Arcs OFF -> hides all arc labels cleanly.
+      await tester.tap(find.byKey(const ValueKey('hole-map-arcs-toggle')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-100')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-150')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-arc-label-200')),
+        findsNothing,
+      );
+
+      // Manual Set Green placement still works cleanly (clears reticle and saves new green pin).
+      await tester.tapAt(firstTap);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsOneWidget,
+      );
+
+      final beforePin = (await pinRepo.fetchPinsForCourse('reticle links'))[1]!;
+      await tester.tap(find.byTooltip('Set Green'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsNothing,
+      );
+      expect(find.text('Tap map to place Green pin'), findsOneWidget);
+
+      await tester.tapAt(Offset(mapRect.center.dx + 25, mapRect.top + 200));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Tap map to place Green pin'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsNothing,
+      );
+      final afterPin = (await pinRepo.fetchPinsForCourse('reticle links'))[1]!;
+      expect(afterPin.greenLat, isNot(equals(beforePin.greenLat)));
     },
   );
 }
