@@ -296,6 +296,36 @@ void main() {
       );
     });
 
+    test(
+      'uses balanced default timeout and throws network on TimeoutException',
+      () async {
+        final defaultService = CourseApiService(
+          client: MockClient((_) async => http.Response('{}', 200)),
+        );
+        expect(defaultService.timeout, const Duration(seconds: 9));
+
+        final hangingClient = MockClient(
+          (request) => Future<http.Response>.delayed(
+            const Duration(milliseconds: 80),
+            () => http.Response('{}', 200),
+          ),
+        );
+        final fastTimeoutService = CourseApiService(
+          client: hangingClient,
+          timeout: const Duration(milliseconds: 10),
+        );
+
+        await expectLater(
+          () => fastTimeoutService.searchCourses('betty allison'),
+          throwsA(
+            isA<CourseApiException>()
+                .having((e) => e.type, 'type', CourseApiErrorType.network)
+                .having((e) => e.message, 'message', contains('timed out')),
+          ),
+        );
+      },
+    );
+
     test('throws invalidResponse on malformed JSON', () async {
       final client = MockClient(
         (request) async => http.Response('not-valid-json', 200),

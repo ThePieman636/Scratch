@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
+import 'package:latlong2/latlong.dart';
 
 import '../models/course.dart';
 import 'course_api_service.dart';
@@ -250,12 +252,18 @@ class UnifiedCourseSearchResult {
   final List<CourseSummary> apiCourses;
   final LocationCourseSearchResult? locationResult;
   final bool fellBackToLocation;
+  final bool isDirectNameLookup;
+  final bool courseApiUnavailable;
+  final String? fallbackNotice;
 
   const UnifiedCourseSearchResult({
     required this.source,
     this.apiCourses = const [],
     this.locationResult,
     this.fellBackToLocation = false,
+    this.isDirectNameLookup = false,
+    this.courseApiUnavailable = false,
+    this.fallbackNotice,
   });
 }
 
@@ -412,6 +420,7 @@ class LocationCourseSearchService {
 
   final Map<String, GeocodedLocation> _geocodeCache = {};
   final Map<String, LocationCourseSearchResult> _searchCache = {};
+  final Map<String, List<NearbyGolfCourse>> _nameSearchCache = {};
 
   LocationCourseSearchService({
     http.Client? client,
@@ -423,42 +432,34 @@ class LocationCourseSearchService {
   void clearCache() {
     _geocodeCache.clear();
     _searchCache.clear();
+    _nameSearchCache.clear();
   }
 
-  /// Resolves a US city, state, or ZIP code query via OpenStreetMap Nominatim.
-  Future<GeocodedLocation> geocodeUsLocation(String query) async {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) {
-      throw const LocationCourseSearchException(
-        'Enter a US city, state, or ZIP code to search.',
-        type: LocationCourseSearchErrorType.emptyQuery,
-      );
-    }
+  Map<String, String> _osmHeaders() {
+    return <String, String>{
+      'Accept': 'application/json',
+      if (!kIsWeb) 'User-Agent': osmUserAgent,
+    };
+  }
 
-    final cacheKey = trimmed.toLowerCase();
-    final cached = _geocodeCache[cacheKey];
-    if (cached != null) return cached;
-
+  Future<List<Map<String, dynamic>>> _queryNominatim({
+    required String query,
+    required int limit,
+  }) async {
     final uri = Uri.parse(nominatimUrl).replace(
       queryParameters: {
         'format': 'json',
         'countrycodes': 'us',
         'addressdetails': '1',
-        'limit': '1',
-        'q': trimmed,
+        'limit': '$limit',
+        'q': query,
       },
     );
 
     final http.Response response;
     try {
       response = await _client
-          .get(
-            uri,
-            headers: const {
-              'Accept': 'application/json',
-              'User-Agent': osmUserAgent,
-            },
-          )
+          .get(uri, headers: _osmHeaders())
           .timeout(timeout);
     } on TimeoutException {
       throw const LocationCourseSearchException(
@@ -497,21 +498,47 @@ class LocationCourseSearchService {
       if (decoded is! List) {
         throw const FormatException('Expected JSON array from Nominatim.');
       }
-      if (decoded.isEmpty || decoded.first is! Map) {
-        throw LocationCourseSearchException(
-          'Could not find "$trimmed" in the US. Try a city & state or ZIP code.',
-          type: LocationCourseSearchErrorType.locationNotFound,
-        );
-      }
+      return decoded
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+    } on FormatException {
+      throw const LocationCourseSearchException(
+        'Received an unexpected response from OpenStreetMap.',
+        type: LocationCourseSearchErrorType.invalidResponse,
+      );
+    }
+  }
 
+  /// Resolves a US city, state, or ZIP code query via OpenStreetMap Nominatim.
+  Future<GeocodedLocation> geocodeUsLocation(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) {
+      throw const LocationCourseSearchException(
+        'Enter a US city, state, or ZIP code to search.',
+        type: LocationCourseSearchErrorType.emptyQuery,
+      );
+    }
+
+    final cacheKey = trimmed.toLowerCase();
+    final cached = _geocodeCache[cacheKey];
+    if (cached != null) return cached;
+
+    final items = await _queryNominatim(query: trimmed, limit: 1);
+    if (items.isEmpty) {
+      throw LocationCourseSearchException(
+        'Could not find "$trimmed" in the US. Try a city & state or ZIP code.',
+        type: LocationCourseSearchErrorType.locationNotFound,
+      );
+    }
+
+    try {
       final location = GeocodedLocation.fromNominatimJson(
-        Map<String, dynamic>.from(decoded.first as Map),
+        items.first,
         rawQuery: trimmed,
       );
       _geocodeCache[cacheKey] = location;
       return location;
-    } on LocationCourseSearchException {
-      rethrow;
     } on FormatException {
       throw const LocationCourseSearchException(
         'Received an unexpected response from OpenStreetMap.',
@@ -593,17 +620,240 @@ out center tags;
     );
   }
 
+  static final RegExp _hasGolfKeywordRegex = RegExp(
+    r'\b(golf|country club|links)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _golfPoiNameRegex = RegExp(
+    r'\b(golf|country club|golf club|golf course|golf links|driving range)\b',
+    caseSensitive: false,
+  );
+  static const Set<String> _nonGolfOsmClasses = {
+    'highway',
+    'boundary',
+    'place',
+    'waterway',
+    'railway',
+    'natural',
+  };
+
+  /// Searches OpenStreetMap Nominatim directly for US golf course POIs by name
+  /// (e.g., `"betty allison"` -> `"Betty Allison Golf Course"`), prioritizing
+  /// `leisure=golf_course` and golf-named results without running an expensive
+  /// statewide Overpass scan.
+  Future<List<NearbyGolfCourse>> searchCoursesByName(
+    String query, {
+    LatLng? nearLocation,
+  }) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+
+    final nearKey = nearLocation != null
+        ? '${nearLocation.latitude.toStringAsFixed(2)},${nearLocation.longitude.toStringAsFixed(2)}'
+        : 'us';
+    final cacheKey = 'name:${trimmed.toLowerCase()}:$nearKey';
+    final cached = _nameSearchCache[cacheKey];
+    if (cached != null) return cached;
+
+    final alreadyMentionsGolf = _hasGolfKeywordRegex.hasMatch(trimmed);
+    final candidateQueries = alreadyMentionsGolf
+        ? <String>[trimmed]
+        : <String>['$trimmed golf', trimmed];
+
+    final scoredMatches =
+        <({NearbyGolfCourse course, int priority, int order})>[];
+    var orderIndex = 0;
+
+    for (final candidateQuery in candidateQueries) {
+      final items = await _queryNominatim(query: candidateQuery, limit: 10);
+
+      // If this was the raw query and Nominatim returned a valid US location,
+      // warm the geocode cache so a subsequent bare-city Overpass fallback
+      // does not repeat the same Nominatim request.
+      if (candidateQuery == trimmed && items.isNotEmpty) {
+        final geoKey = trimmed.toLowerCase();
+        if (!_geocodeCache.containsKey(geoKey)) {
+          try {
+            _geocodeCache[geoKey] = GeocodedLocation.fromNominatimJson(
+              items.first,
+              rawQuery: trimmed,
+            );
+          } on FormatException {
+            // Ignore malformed location entry.
+          }
+        }
+      }
+
+      for (final item in items) {
+        final match = _parseNominatimGolfPoi(item, nearLocation: nearLocation);
+        if (match != null) {
+          scoredMatches.add((
+            course: match.course,
+            priority: match.priority,
+            order: orderIndex++,
+          ));
+        }
+      }
+
+      if (scoredMatches.isNotEmpty) {
+        break;
+      }
+    }
+
+    scoredMatches.sort((a, b) {
+      final priorityCompare = b.priority.compareTo(a.priority);
+      if (priorityCompare != 0) return priorityCompare;
+      if (nearLocation != null &&
+          a.course.distanceMiles != null &&
+          b.course.distanceMiles != null) {
+        final distCompare = a.course.distanceMiles!.compareTo(
+          b.course.distanceMiles!,
+        );
+        if (distCompare != 0) return distCompare;
+      }
+      return a.order.compareTo(b.order);
+    });
+
+    final deduplicated = <NearbyGolfCourse>[];
+    for (final entry in scoredMatches) {
+      final course = entry.course;
+      final normalizedName = course.name.toLowerCase();
+      final duplicateIndex = deduplicated.indexWhere((existing) {
+        if (existing.name.toLowerCase() != normalizedName) return false;
+        final separationMeters = Geolocator.distanceBetween(
+          existing.latitude,
+          existing.longitude,
+          course.latitude,
+          course.longitude,
+        );
+        return separationMeters < metersPerMile;
+      });
+      if (duplicateIndex == -1) {
+        deduplicated.add(course);
+      } else if (deduplicated[duplicateIndex].city == null &&
+          course.city != null) {
+        deduplicated[duplicateIndex] = course;
+      }
+    }
+
+    final result = List<NearbyGolfCourse>.unmodifiable(deduplicated);
+    _nameSearchCache[cacheKey] = result;
+    return result;
+  }
+
+  ({NearbyGolfCourse course, int priority})? _parseNominatimGolfPoi(
+    Map<String, dynamic> item, {
+    LatLng? nearLocation,
+  }) {
+    final lat = double.tryParse(item['lat']?.toString() ?? '');
+    final lon = double.tryParse(item['lon']?.toString() ?? '');
+    if (lat == null || lon == null) return null;
+
+    final osmClass = (item['class'] ?? item['category'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final osmType = (item['type'] ?? '').toString().trim().toLowerCase();
+    final addressType = (item['addresstype'] ?? '')
+        .toString()
+        .trim()
+        .toLowerCase();
+
+    final displayName = (item['display_name']?.toString() ?? '').trim();
+    final rawName = (item['name']?.toString() ?? '').trim();
+    final fallbackFirstSegment = displayName.isNotEmpty
+        ? displayName.split(',').first.trim()
+        : '';
+    final name = rawName.isNotEmpty ? rawName : fallbackFirstSegment;
+    if (name.isEmpty) return null;
+
+    final isExplicitGolfCourse =
+        (osmClass == 'leisure' && osmType == 'golf_course') ||
+        osmType == 'golf_course' ||
+        addressType == 'golf_course';
+
+    int priority = 0;
+    if (isExplicitGolfCourse) {
+      priority = 100;
+    } else if (!_nonGolfOsmClasses.contains(osmClass) &&
+        _golfPoiNameRegex.hasMatch(name)) {
+      priority = 60;
+    } else {
+      return null;
+    }
+
+    final address = item['address'] is Map
+        ? Map<String, dynamic>.from(item['address'] as Map)
+        : const <String, dynamic>{};
+
+    final city = _firstNonEmptyString([
+      address['city'],
+      address['town'],
+      address['village'],
+      address['municipality'],
+      address['hamlet'],
+    ]);
+
+    String? state;
+    final isoLvl4 = address['ISO3166-2-lvl4']?.toString().trim();
+    if (isoLvl4 != null && isoLvl4.toUpperCase().startsWith('US-')) {
+      state = isoLvl4.substring(3).toUpperCase();
+    } else {
+      final rawState = address['state']?.toString().trim();
+      if (rawState != null && rawState.isNotEmpty) {
+        state = matchUsStateQuery(rawState)?.code ?? rawState;
+      }
+    }
+
+    final rawOsmType = (item['osm_type']?.toString() ?? 'poi').toLowerCase();
+    final rawOsmId = item['osm_id']?.toString() ?? '${name.hashCode}';
+    final distanceMiles = nearLocation != null
+        ? Geolocator.distanceBetween(
+                nearLocation.latitude,
+                nearLocation.longitude,
+                lat,
+                lon,
+              ) /
+              metersPerMile
+        : null;
+
+    return (
+      course: NearbyGolfCourse(
+        osmId: '$rawOsmType/$rawOsmId',
+        name: name,
+        city: city,
+        state: state,
+        latitude: lat,
+        longitude: lon,
+        distanceMiles: distanceMiles,
+      ),
+      priority: priority,
+    );
+  }
+
+  String? _firstNonEmptyString(List<Object?> candidates) {
+    for (final candidate in candidates) {
+      final text = candidate?.toString().trim();
+      if (text != null && text.isNotEmpty) return text;
+    }
+    return null;
+  }
+
   /// Smart unified search router:
   /// - Routes US ZIP codes, `City, ST` / `City, State` queries, and US states
   ///   directly to [searchByLocationQuery] (skipping [CourseApiService]).
   /// - Queries [CourseApiService.searchCourses] first for course names and
-  ///   unqualified terms; if it returns zero results (for example, a bare city
-  ///   name like `"Springfield"`), automatically falls back to
-  ///   [searchByLocationQuery].
+  ///   unqualified terms; if it returns zero results OR fails (timeout, network
+  ///   error, 429 rate limit, or 5xx error), automatically falls back to
+  ///   OpenStreetMap [searchCoursesByName], and if no direct golf POI matches
+  ///   exist, falls back to [searchByLocationQuery] (so bare city names like
+  ///   `"Springfield"` still work).
+  /// - Only surfaces an error if both [CourseApiService] and OpenStreetMap fail.
   Future<UnifiedCourseSearchResult> searchUnified({
     required String query,
     required SearchRadiusOption radius,
     required CourseApiService courseApiService,
+    LatLng? nearLocation,
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
@@ -624,7 +874,20 @@ out center tags;
       );
     }
 
-    final apiCourses = await courseApiService.searchCourses(trimmed);
+    var courseApiFailed = false;
+    List<CourseSummary> apiCourses = const [];
+    try {
+      apiCourses = await courseApiService.searchCourses(trimmed);
+    } on CourseApiException {
+      courseApiFailed = true;
+    } on TimeoutException {
+      courseApiFailed = true;
+    } on SocketException {
+      courseApiFailed = true;
+    } on http.ClientException {
+      courseApiFailed = true;
+    }
+
     if (apiCourses.isNotEmpty) {
       return UnifiedCourseSearchResult(
         source: UnifiedCourseSearchSource.courseApi,
@@ -632,6 +895,28 @@ out center tags;
       );
     }
 
+    final fallbackNotice = courseApiFailed
+        ? 'Showing map search results'
+        : null;
+
+    // Step 1: Try direct Nominatim golf-course POI lookup by name first.
+    final directMatches = await searchCoursesByName(
+      trimmed,
+      nearLocation: nearLocation,
+    );
+    if (directMatches.isNotEmpty) {
+      return UnifiedCourseSearchResult(
+        source: UnifiedCourseSearchSource.location,
+        locationResult: LocationCourseSearchResult(courses: directMatches),
+        fellBackToLocation: true,
+        isDirectNameLookup: true,
+        courseApiUnavailable: courseApiFailed,
+        fallbackNotice: fallbackNotice,
+      );
+    }
+
+    // Step 2: No direct golf POI found — fall back to location/radius Overpass
+    // search so bare city names (e.g., "Springfield") still discover courses.
     try {
       final locationResult = await searchByLocationQuery(
         query: trimmed,
@@ -641,12 +926,17 @@ out center tags;
         source: UnifiedCourseSearchSource.location,
         locationResult: locationResult,
         fellBackToLocation: true,
+        isDirectNameLookup: false,
+        courseApiUnavailable: courseApiFailed,
+        fallbackNotice: fallbackNotice,
       );
     } on LocationCourseSearchException catch (error) {
       if (error.type == LocationCourseSearchErrorType.locationNotFound) {
-        return const UnifiedCourseSearchResult(
+        return UnifiedCourseSearchResult(
           source: UnifiedCourseSearchSource.courseApi,
-          apiCourses: [],
+          apiCourses: const [],
+          courseApiUnavailable: courseApiFailed,
+          fallbackNotice: fallbackNotice,
         );
       }
       rethrow;
@@ -734,10 +1024,7 @@ out center tags;
       response = await _client
           .post(
             Uri.parse(overpassUrl),
-            headers: const {
-              'Accept': 'application/json',
-              'User-Agent': osmUserAgent,
-            },
+            headers: _osmHeaders(),
             body: {'data': overpassQuery},
           )
           .timeout(timeout);
@@ -891,12 +1178,23 @@ out center tags;
   /// Attempts a single course API lookup by course name to attach official tee
   /// boxes and pars to a location-discovered [NearbyGolfCourse].
   ///
-  /// Smoothly falls back to a standard course preserving OpenStreetMap name and
-  /// lat/lng whenever no match exists or the API is unavailable/rate-limited.
+  /// When [skipApiLookup] is `true` (for example, right after [CourseApiService]
+  /// timed out or errored during search), skips the network call immediately so
+  /// selecting a fallback course never hangs again.
   Future<HydratedCourseResult> hydrateNearbyCourse({
     required NearbyGolfCourse nearby,
     required CourseApiService courseApiService,
+    bool skipApiLookup = false,
   }) async {
+    if (skipApiLookup) {
+      return HydratedCourseResult(
+        course: nearby.toFallbackCourse(),
+        hasOfficialTees: false,
+        fallbackNotice:
+            'Official scorecard unavailable — standard pars will be used with GPS centered on this course.',
+      );
+    }
+
     try {
       final matches = await courseApiService.searchCourses(nearby.name);
       final bestMatch = _pickBestApiMatch(nearby, matches);

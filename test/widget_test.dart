@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -1324,6 +1325,169 @@ void main() {
       expect(
         find.byKey(const ValueKey('scorecard-bottom-bar')),
         findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'NewRoundScreen falls back to OSM course-name search on CourseApiService timeout with subtle notice and instant non-hanging round launch',
+    (WidgetTester tester) async {
+      var courseApiCalls = 0;
+      var overpassCalls = 0;
+
+      final timingOutCourseApi = CourseApiService(
+        client: MockClient((_) {
+          courseApiCalls++;
+          throw TimeoutException('Course lookup timed out');
+        }),
+      );
+
+      final osmClient = MockClient((request) async {
+        if (request.url.host == 'nominatim.openstreetmap.org') {
+          return http.Response(
+            jsonEncode([
+              {
+                'osm_type': 'way',
+                'osm_id': 8801,
+                'class': 'leisure',
+                'type': 'golf_course',
+                'name': 'Betty Allison Golf Course',
+                'display_name':
+                    'Betty Allison Golf Course, Springfield, Missouri, USA',
+                'lat': '37.1520',
+                'lon': '-93.2550',
+                'address': {
+                  'city': 'Springfield',
+                  'state': 'Missouri',
+                  'ISO3166-2-lvl4': 'US-MO',
+                },
+              },
+            ]),
+            200,
+          );
+        }
+        overpassCalls++;
+        return http.Response(jsonEncode({'elements': []}), 200);
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(_FakeLocationService()),
+            courseApiServiceProvider.overrideWithValue(timingOutCourseApi),
+            locationCourseSearchServiceProvider.overrideWithValue(
+              LocationCourseSearchService(client: osmClient),
+            ),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('unified-course-search-field')),
+        'betty allison',
+      );
+      await tester.tap(find.text('Search'));
+      await tester.pumpAndSettle();
+
+      // Does not dead-end on a red error card; falls back directly to OSM POI match.
+      expect(courseApiCalls, 1);
+      expect(overpassCalls, 0);
+      expect(find.text('Enter a custom course instead'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('search-fallback-notice')),
+        findsOneWidget,
+      );
+      expect(find.text('Showing map search results'), findsOneWidget);
+      expect(find.text('Betty Allison Golf Course'), findsOneWidget);
+      expect(find.text('Springfield, MO'), findsOneWidget);
+      // Direct course-name POI results do not show irrelevant radius chips.
+      expect(find.text('15 mi'), findsNothing);
+
+      // Tapping the result selects immediately without calling the timed-out API again.
+      await tester.tap(find.text('Betty Allison Golf Course'));
+      await tester.pumpAndSettle();
+      expect(courseApiCalls, 1);
+      expect(find.text('Betty Allison Golf Course'), findsOneWidget);
+      expect(find.textContaining('standard pars'), findsOneWidget);
+
+      // Launch 9-hole round centered on Betty Allison's OSM coordinates.
+      await tester.tap(find.text('9 Holes'));
+      await tester.pump();
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      final mapWidget = tester.widget<HoleMapView>(find.byType(HoleMapView));
+      expect(mapWidget.fallbackLatitude, closeTo(37.1520, 1e-4));
+      expect(mapWidget.fallbackLongitude, closeTo(-93.2550, 1e-4));
+      expect(mapWidget.totalHoles, 9);
+    },
+  );
+
+  testWidgets(
+    'NewRoundScreen shows error card only when both CourseApiService and OpenStreetMap fail',
+    (WidgetTester tester) async {
+      final failingCourseApi = CourseApiService(
+        client: MockClient((_) => throw TimeoutException('API timed out')),
+      );
+      final failingOsm = LocationCourseSearchService(
+        client: MockClient((_) => throw http.ClientException('Offline')),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(_FakeLocationService()),
+            courseApiServiceProvider.overrideWithValue(failingCourseApi),
+            locationCourseSearchServiceProvider.overrideWithValue(failingOsm),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+
+      await tester.enterText(
+        find.byKey(const ValueKey('unified-course-search-field')),
+        'betty allison',
+      );
+      await tester.tap(find.text('Search'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Enter a custom course instead'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('search-fallback-notice')),
+        findsNothing,
       );
     },
   );
