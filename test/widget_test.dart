@@ -1491,4 +1491,79 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+    'HoleMapView unlocks overzoom (maxZoom 22, maxNativeZoom 19) and tightly frames short rotated Par 3 holes offline',
+    (WidgetTester tester) async {
+      // ~105-yard diagonal Par 3 (NE bearing ~45°)
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'pin-short-par3',
+            courseKey: 'short par 3 club',
+            holeNumber: 1,
+            teeLat: 36.56800,
+            teeLng: -121.94900,
+            greenLat: 36.56862,
+            greenLng: -121.94825,
+          ),
+        ],
+      );
+      // On-hole player standing near the tee box
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.56808, longitude: -121.94892),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'short par 3 club',
+                holeNumber: 1,
+                holePar: 3,
+                holeYardage: 105,
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Verify unlocked MapOptions.maxZoom and TileLayer.maxNativeZoom.
+      final mapWidget = tester.widget<FlutterMap>(find.byType(FlutterMap));
+      expect(mapWidget.options.maxZoom, 22.0);
+      final tileLayer = tester.widget<TileLayer>(find.byType(TileLayer));
+      expect(tileLayer.maxNativeZoom, 19);
+
+      // Verify tight rotated framing: green sits vertically above tee and zooms past 18.5.
+      final camera = mapWidget.mapController!.camera;
+      expect(camera.zoom, greaterThan(18.5));
+      expect(camera.zoom, lessThanOrEqualTo(21.5));
+
+      final greenCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      final teeCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-tee-marker')),
+      );
+      final playerCenter = tester.getCenter(
+        find.byKey(const ValueKey('hole-map-player-marker')),
+      );
+      expect(greenCenter.dy, lessThan(teeCenter.dy));
+      // Green and Tee markers are cleanly separated vertically inside the viewport.
+      expect(teeCenter.dy - greenCenter.dy, greaterThan(160.0));
+      expect(playerCenter.dy, greaterThan(greenCenter.dy));
+    },
+  );
 }
