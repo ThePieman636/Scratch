@@ -7,7 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 
 import '../models/course_hole_pin.dart';
+import '../models/user_club.dart';
 import '../providers/hole_pins_provider.dart';
+import '../providers/user_clubs_provider.dart';
 import '../services/location_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/hole_map_geometry.dart';
@@ -18,6 +20,7 @@ const String esriWorldImageryUrlTemplate =
 
 const LatLng _defaultMapCenter = LatLng(36.5685, -121.9490);
 const Duration _cameraAnimationDuration = Duration(milliseconds: 420);
+const Duration _reticleMoveAnimationDuration = Duration(milliseconds: 180);
 
 /// Optional override for the [TileProvider] used by [HoleMapView].
 ///
@@ -66,8 +69,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   final MapController _mapController = MapController();
   StreamSubscription<GpsCoordinate>? _positionSubscription;
   AnimationController? _cameraAnimationController;
+  AnimationController? _reticleAnimationController;
 
   LatLng? _playerPosition;
+  LatLng? _targetPosition;
+  LatLng? _displayedTargetPosition;
+  bool _showDistanceArcs = false;
   String? _gpsStatusMessage;
   bool _gpsWarningDismissed = false;
   String? _pinErrorMessage;
@@ -99,9 +106,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     }
     if (oldWidget.holeNumber != widget.holeNumber ||
         oldWidget.courseKey != widget.courseKey) {
+      _stopReticleAnimation();
       setState(() {
         _placementMode = _PinPlacementMode.none;
         _pinErrorMessage = null;
+        _targetPosition = null;
+        _displayedTargetPosition = null;
         _hasFramedPinsForCurrentHole = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -137,6 +147,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   void dispose() {
     _positionSubscription?.cancel();
     _stopCameraAnimation();
+    _stopReticleAnimation();
     _mapController.dispose();
     super.dispose();
   }
@@ -148,6 +159,81 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
       controller.dispose();
       _cameraAnimationController = null;
     }
+  }
+
+  void _stopReticleAnimation() {
+    final controller = _reticleAnimationController;
+    if (controller != null) {
+      controller.stop();
+      controller.dispose();
+      _reticleAnimationController = null;
+    }
+  }
+
+  void _setTargetPosition(LatLng nextTarget) {
+    final previous = _displayedTargetPosition;
+    _stopReticleAnimation();
+
+    if (previous == null) {
+      setState(() {
+        _targetPosition = nextTarget;
+        _displayedTargetPosition = nextTarget;
+      });
+      return;
+    }
+
+    setState(() {
+      _targetPosition = nextTarget;
+    });
+
+    final controller = AnimationController(
+      duration: _reticleMoveAnimationDuration,
+      vsync: this,
+    );
+    _reticleAnimationController = controller;
+    final curve = CurvedAnimation(
+      parent: controller,
+      curve: Curves.easeOutCubic,
+    );
+
+    controller.addListener(() {
+      if (!mounted) return;
+      final t = curve.value;
+      setState(() {
+        _displayedTargetPosition = LatLng(
+          lerpDouble(previous.latitude, nextTarget.latitude, t)!,
+          lerpDouble(previous.longitude, nextTarget.longitude, t)!,
+        );
+      });
+    });
+
+    controller.addStatusListener((status) {
+      if (status == AnimationStatus.completed ||
+          status == AnimationStatus.dismissed) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() => _displayedTargetPosition = nextTarget);
+        }
+        if (_reticleAnimationController == controller) {
+          _reticleAnimationController = null;
+          controller.dispose();
+        }
+      }
+    });
+
+    controller.forward();
+  }
+
+  void _clearTarget() {
+    _stopReticleAnimation();
+    if (_targetPosition == null && _displayedTargetPosition == null) return;
+    setState(() {
+      _targetPosition = null;
+      _displayedTargetPosition = null;
+    });
+  }
+
+  void _toggleDistanceArcs() {
+    setState(() => _showDistanceArcs = !_showDistanceArcs);
   }
 
   void _startGpsStream() {
@@ -348,7 +434,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   }
 
   Future<void> _handleMapTap(TapPosition tapPosition, LatLng latLng) async {
-    if (_placementMode == _PinPlacementMode.none || _isSavingPin) return;
+    if (_placementMode == _PinPlacementMode.none) {
+      if (_isSavingPin) return;
+      _setTargetPosition(latLng);
+      return;
+    }
+    if (_isSavingPin) return;
 
     final mode = _placementMode;
     setState(() {
@@ -390,9 +481,17 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   }
 
   void _togglePlacementMode(_PinPlacementMode mode) {
+    final nextMode = _placementMode == mode ? _PinPlacementMode.none : mode;
+    if (nextMode != _PinPlacementMode.none) {
+      _stopReticleAnimation();
+    }
     setState(() {
       _pinErrorMessage = null;
-      _placementMode = _placementMode == mode ? _PinPlacementMode.none : mode;
+      _placementMode = nextMode;
+      if (nextMode != _PinPlacementMode.none) {
+        _targetPosition = null;
+        _displayedTargetPosition = null;
+      }
     });
   }
 
@@ -440,7 +539,118 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         ? pin?.distanceToGreenBackYards(lineOrigin)
         : null;
 
+    final displayedTarget = _displayedTargetPosition;
+    final userClubs = displayedTarget != null
+        ? (ref.watch(userClubsProvider).value ?? const <UserClub>[])
+        : const <UserClub>[];
+    final TargetMeasurement? measurement = displayedTarget != null
+        ? calculateTargetMeasurement(
+            target: displayedTarget,
+            pin: pin,
+            playerPosition: _playerPosition,
+            clubs: userClubs,
+          )
+        : null;
+
+    final distanceArcs = (_showDistanceArcs && greenPos != null)
+        ? buildFairwayDistanceArcs(
+            green: greenPos,
+            corridorOrigin: teePos ?? _playerPosition,
+          )
+        : const <FairwayDistanceArc>[];
+
+    final aimDashPattern = StrokePattern.dashed(
+      segments: const <double>[10, 7],
+    );
+    final measureDashPattern = StrokePattern.dashed(
+      segments: const <double>[8, 6],
+    );
+
+    final polylines = <Polyline>[
+      // Concentric 100y / 150y / 200y fairway distance arcs (rendered under aim lines)
+      for (final arc in distanceArcs) ...[
+        Polyline(
+          points: arc.points,
+          strokeWidth: 3.4,
+          color: const Color(0x52000000),
+        ),
+        Polyline(
+          points: arc.points,
+          strokeWidth: arc.yards == 150 ? 2.0 : 1.5,
+          color: arc.yards == 150
+              ? colorScheme.primary.withValues(alpha: 0.82)
+              : Colors.white.withValues(alpha: 0.65),
+        ),
+      ],
+      if (measurement != null) ...[
+        // Segment 1: Origin (live GPS on-hole or Tee pin) -> Target Reticle
+        if (measurement.hasOriginSegment) ...[
+          Polyline(
+            points: [measurement.origin!, measurement.target],
+            strokeWidth: 5.0,
+            color: const Color(0x7A000000),
+            pattern: measureDashPattern,
+          ),
+          Polyline(
+            points: [measurement.origin!, measurement.target],
+            strokeWidth: 2.6,
+            color: colorScheme.primary,
+            pattern: measureDashPattern,
+          ),
+        ],
+        // Segment 2: Target Reticle -> Green pin
+        if (measurement.hasGreenSegment) ...[
+          Polyline(
+            points: [measurement.target, measurement.green!],
+            strokeWidth: 5.0,
+            color: const Color(0x7A000000),
+            pattern: measureDashPattern,
+          ),
+          Polyline(
+            points: [measurement.target, measurement.green!],
+            strokeWidth: 2.4,
+            color: Colors.white.withValues(alpha: 0.92),
+            pattern: measureDashPattern,
+          ),
+        ],
+      ] else if (lineOrigin != null && greenPos != null) ...[
+        Polyline(
+          points: [lineOrigin, greenPos],
+          strokeWidth: 5.0,
+          color: const Color(0x73000000),
+          pattern: aimDashPattern,
+        ),
+        Polyline(
+          points: [lineOrigin, greenPos],
+          strokeWidth: 2.5,
+          color: _playerPosition != null
+              ? colorScheme.primary
+              : Colors.white.withValues(alpha: 0.92),
+          pattern: aimDashPattern,
+        ),
+      ],
+    ];
+
     final markers = <Marker>[
+      // Distance arc yardage labels (beneath pins & reticle)
+      for (final arc in distanceArcs)
+        Marker(
+          key: ValueKey('hole-map-arc-label-${arc.yards}'),
+          point: arc.labelPosition,
+          width: 44,
+          height: 22,
+          rotate: true,
+          child: IgnorePointer(
+            child: Center(
+              child: _DistanceArcLabel(
+                yards: arc.yards,
+                accentColor: arc.yards == 150
+                    ? colorScheme.primary
+                    : Colors.white,
+              ),
+            ),
+          ),
+        ),
       if (teePos != null)
         Marker(
           key: const ValueKey('hole-map-tee-marker'),
@@ -474,35 +684,72 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             child: _PlayerPositionMarker(gpsColor: scratchColors.playerGps),
           ),
         ),
-    ];
-
-    final aimDashPattern = StrokePattern.dashed(
-      segments: const <double>[10, 7],
-    );
-    final polylines = <Polyline>[
-      if (lineOrigin != null && greenPos != null) ...[
-        Polyline(
-          points: [lineOrigin, greenPos],
-          strokeWidth: 5.0,
-          color: const Color(0x73000000),
-          pattern: aimDashPattern,
+      // Inline measurement yardage badges along Origin -> Target and Target -> Green
+      if (measurement != null &&
+          measurement.hasOriginSegment &&
+          measurement.carryLabel != null)
+        Marker(
+          key: const ValueKey('hole-map-carry-badge'),
+          point: measurement.originSegmentMidpoint!,
+          width: 132,
+          height: 30,
+          rotate: true,
+          child: IgnorePointer(
+            child: Center(
+              child: _InlineMeasurementBadge(
+                label: measurement.carryLabel!,
+                accentColor: colorScheme.primary,
+                showCarryDot: true,
+              ),
+            ),
+          ),
         ),
-        Polyline(
-          points: [lineOrigin, greenPos],
-          strokeWidth: 2.5,
-          color: _playerPosition != null
-              ? colorScheme.primary
-              : Colors.white.withValues(alpha: 0.92),
-          pattern: aimDashPattern,
+      if (measurement != null &&
+          measurement.hasGreenSegment &&
+          measurement.approachLabel != null)
+        Marker(
+          key: const ValueKey('hole-map-approach-badge'),
+          point: measurement.greenSegmentMidpoint!,
+          width: 92,
+          height: 30,
+          rotate: true,
+          child: IgnorePointer(
+            child: Center(
+              child: _InlineMeasurementBadge(
+                label: measurement.approachLabel!,
+                accentColor: scratchColors.pinFlag,
+                icon: Icons.flag_rounded,
+              ),
+            ),
+          ),
         ),
-      ],
+      // Interactive Target Reticle marker (tap directly on reticle to dismiss)
+      if (measurement != null)
+        Marker(
+          key: const ValueKey('hole-map-target-reticle'),
+          point: measurement.target,
+          width: 48,
+          height: 48,
+          rotate: true,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: _clearTarget,
+            child: Tooltip(
+              message: 'Clear target',
+              child: _TargetReticleMarker(accentColor: colorScheme.primary),
+            ),
+          ),
+        ),
     ];
 
     final showGpsChip = _gpsStatusMessage != null && !_gpsWarningDismissed;
+    final showClearTargetChip =
+        _targetPosition != null && _placementMode == _PinPlacementMode.none;
     final showAutoMappedBadge =
         (pinSource == HolePinSource.osmAutoImport ||
             pinSource == HolePinSource.mixed) &&
-        _placementMode == _PinPlacementMode.none;
+        _placementMode == _PinPlacementMode.none &&
+        !showClearTargetChip;
     final topSafePadding = MediaQuery.paddingOf(context).top;
 
     return Stack(
@@ -580,6 +827,13 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
                   key: ValueKey('hole-map-auto-mapped-badge'),
                 ),
               ],
+              if (showClearTargetChip) ...[
+                const SizedBox(height: 8),
+                _ClearTargetChip(
+                  key: const ValueKey('hole-map-clear-target-chip'),
+                  onClear: _clearTarget,
+                ),
+              ],
               if (_placementMode != _PinPlacementMode.none) ...[
                 const SizedBox(height: 8),
                 _PlacementChip(
@@ -636,12 +890,15 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
           child: _RightIconRail(
             isSetGreenActive: _placementMode == _PinPlacementMode.setGreen,
             isSetTeeActive: _placementMode == _PinPlacementMode.setTee,
+            isDistanceArcsActive: _showDistanceArcs,
+            hasGreenPin: greenPos != null,
             hasPlayerGps: _playerPosition != null,
             isBusy: _isSavingPin,
             onToggleSetGreen: () =>
                 _togglePlacementMode(_PinPlacementMode.setGreen),
             onToggleSetTee: () =>
                 _togglePlacementMode(_PinPlacementMode.setTee),
+            onToggleDistanceArcs: _toggleDistanceArcs,
             onRecenter: () => _handleRecenter(pin),
             onOpenFullScorecard: widget.onOpenFullScorecard,
           ),
@@ -914,20 +1171,26 @@ class _LiveYardageCard extends StatelessWidget {
 class _RightIconRail extends StatelessWidget {
   final bool isSetGreenActive;
   final bool isSetTeeActive;
+  final bool isDistanceArcsActive;
+  final bool hasGreenPin;
   final bool hasPlayerGps;
   final bool isBusy;
   final VoidCallback onToggleSetGreen;
   final VoidCallback onToggleSetTee;
+  final VoidCallback onToggleDistanceArcs;
   final VoidCallback onRecenter;
   final VoidCallback? onOpenFullScorecard;
 
   const _RightIconRail({
     required this.isSetGreenActive,
     required this.isSetTeeActive,
+    required this.isDistanceArcsActive,
+    required this.hasGreenPin,
     required this.hasPlayerGps,
     required this.isBusy,
     required this.onToggleSetGreen,
     required this.onToggleSetTee,
+    required this.onToggleDistanceArcs,
     required this.onRecenter,
     required this.onOpenFullScorecard,
   });
@@ -960,6 +1223,16 @@ class _RightIconRail extends StatelessWidget {
             activeColor: colorScheme.primary,
             iconColor: colorScheme.primary,
             onPressed: isBusy ? null : onToggleSetTee,
+          ),
+          const _RailDivider(),
+          _RailIconButton(
+            key: const ValueKey('hole-map-arcs-toggle'),
+            icon: Icons.track_changes,
+            tooltip: 'Distance Arcs',
+            isActive: isDistanceArcsActive,
+            activeColor: colorScheme.primary,
+            iconColor: hasGreenPin ? Colors.white70 : Colors.white30,
+            onPressed: onToggleDistanceArcs,
           ),
           const _RailDivider(),
           _RailIconButton(
@@ -1001,6 +1274,7 @@ class _RailIconButton extends StatelessWidget {
   final VoidCallback? onPressed;
 
   const _RailIconButton({
+    super.key,
     required this.icon,
     required this.tooltip,
     this.isActive = false,
@@ -1332,4 +1606,241 @@ class _GreenFlagVectorPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _GreenFlagVectorPainter oldDelegate) =>
       oldDelegate.flagColor != flagColor;
+}
+
+class _ClearTargetChip extends StatelessWidget {
+  final VoidCallback onClear;
+
+  const _ClearTargetChip({super.key, required this.onClear});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(20),
+      borderColor: colorScheme.primary.withValues(alpha: 0.72),
+      borderWidth: 1.2,
+      onTap: onClear,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.gps_fixed_rounded, color: colorScheme.primary, size: 14),
+          const SizedBox(width: 6),
+          const Text(
+            'Clear Target',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(width: 6),
+          const Icon(Icons.close, size: 14, color: Colors.white70),
+        ],
+      ),
+    );
+  }
+}
+
+class _InlineMeasurementBadge extends StatelessWidget {
+  final String label;
+  final Color accentColor;
+  final IconData? icon;
+  final bool showCarryDot;
+
+  const _InlineMeasurementBadge({
+    required this.label,
+    required this.accentColor,
+    this.icon,
+    this.showCarryDot = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassSurface(
+      borderRadius: BorderRadius.circular(14),
+      borderColor: accentColor.withValues(alpha: 0.55),
+      borderWidth: 1.0,
+      blurSigma: 10.0,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (showCarryDot) ...[
+            Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: accentColor,
+              ),
+            ),
+            const SizedBox(width: 5),
+          ] else if (icon != null) ...[
+            Icon(icon, size: 11, color: accentColor),
+            const SizedBox(width: 4),
+          ],
+          Text(
+            label,
+            maxLines: 1,
+            softWrap: false,
+            style: AppTheme.tabular(
+              const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                height: 1.1,
+                letterSpacing: 0.1,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DistanceArcLabel extends StatelessWidget {
+  final int yards;
+  final Color accentColor;
+
+  const _DistanceArcLabel({required this.yards, required this.accentColor});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: const Color(0xBF090B0E),
+        borderRadius: BorderRadius.circular(9),
+        border: Border.all(color: accentColor.withValues(alpha: 0.5), width: 1),
+      ),
+      child: Text(
+        '${yards}y',
+        maxLines: 1,
+        softWrap: false,
+        style: AppTheme.tabular(
+          TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w700,
+            color: accentColor,
+            height: 1.0,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TargetReticleMarker extends StatelessWidget {
+  final Color accentColor;
+
+  const _TargetReticleMarker({required this.accentColor});
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      size: const Size(48, 48),
+      painter: _TargetReticlePainter(accentColor: accentColor),
+    );
+  }
+}
+
+class _TargetReticlePainter extends CustomPainter {
+  final Color accentColor;
+
+  const _TargetReticlePainter({required this.accentColor});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final outerRadius = size.width * 0.34;
+    final innerRadius = size.width * 0.14;
+
+    // Soft dark halo for high legibility over sunlit fairways & bunkers
+    canvas.drawCircle(
+      center,
+      outerRadius + 2.5,
+      Paint()
+        ..color = const Color(0x73000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3.5),
+    );
+
+    // Translucent carbon glass fill inside reticle ring
+    canvas.drawCircle(
+      center,
+      outerRadius,
+      Paint()..color = const Color(0x66090B0E),
+    );
+
+    // Crisp white outer precision ring
+    canvas.drawCircle(
+      center,
+      outerRadius,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0,
+    );
+
+    // Four cardinal crosshair ticks (outer ring -> inner ring)
+    final tickShadowPaint = Paint()
+      ..color = const Color(0x88000000)
+      ..strokeWidth = 3.2
+      ..strokeCap = StrokeCap.round;
+    final tickPaint = Paint()
+      ..color = Colors.white
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+
+    final outerTick = outerRadius + 4.5;
+    final innerTick = innerRadius + 2.5;
+    final ticks = <(Offset, Offset)>[
+      (
+        Offset(center.dx, center.dy - outerTick),
+        Offset(center.dx, center.dy - innerTick),
+      ),
+      (
+        Offset(center.dx, center.dy + innerTick),
+        Offset(center.dx, center.dy + outerTick),
+      ),
+      (
+        Offset(center.dx - outerTick, center.dy),
+        Offset(center.dx - innerTick, center.dy),
+      ),
+      (
+        Offset(center.dx + innerTick, center.dy),
+        Offset(center.dx + outerTick, center.dy),
+      ),
+    ];
+
+    for (final (start, end) in ticks) {
+      canvas.drawLine(start, end, tickShadowPaint);
+      canvas.drawLine(start, end, tickPaint);
+    }
+
+    // Inner emerald accent ring + center pinpoint dot
+    canvas.drawCircle(
+      center,
+      innerRadius,
+      Paint()
+        ..color = accentColor.withValues(alpha: 0.9)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.6,
+    );
+    canvas.drawCircle(center, 3.0, Paint()..color = accentColor);
+    canvas.drawCircle(
+      center,
+      3.0,
+      Paint()
+        ..color = Colors.white
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _TargetReticlePainter oldDelegate) =>
+      oldDelegate.accentColor != accentColor;
 }

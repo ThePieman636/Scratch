@@ -5,6 +5,22 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../models/course_hole_pin.dart';
+import '../models/user_club.dart';
+import '../services/location_service.dart' show metersToYardsFactor;
+
+/// Mean spherical Earth radius in meters (WGS84 / IUGG).
+const double _earthRadiusMeters = 6371008.8;
+
+/// Standard concentric yardage rings radiating back from the green pin.
+const List<int> defaultFairwayArcYards = <int>[100, 150, 200];
+
+/// Half-angle (in degrees) of each fairway distance arc centered on the
+/// green-to-tee corridor (72° total sweep).
+const double defaultFairwayArcHalfSweepDegrees = 36.0;
+
+/// Maximum yardage difference between Origin → Target carry distance and a
+/// user's saved club distance to show a subtle club suggestion tag.
+const int defaultClubSuggestionToleranceYards = 12;
 
 /// Maximum distance (in yards) from the green for a player to be considered
 /// "on course" when recentering the camera from player GPS to green.
@@ -320,4 +336,296 @@ HoleCameraPlan resolveHoleCameraPlan({
     zoom: defaultZoom,
     rotationDegrees: 0.0,
   );
+}
+
+/// Returns the geographic midpoint between [a] and [b].
+LatLng computeMidpoint(LatLng a, LatLng b) {
+  return LatLng(
+    (a.latitude + b.latitude) / 2.0,
+    (a.longitude + b.longitude) / 2.0,
+  );
+}
+
+/// Computes the spherical geodesic destination point starting at [origin],
+/// travelling [distanceYards] along compass [bearingDegrees] (0° = North,
+/// 90° = East, 180° = South, 270° = West).
+LatLng destinationPoint({
+  required LatLng origin,
+  required double distanceYards,
+  required double bearingDegrees,
+}) {
+  if (distanceYards == 0.0) return origin;
+
+  final distanceMeters = distanceYards / metersToYardsFactor;
+  final angularDistance = distanceMeters / _earthRadiusMeters;
+  final bearingRad = bearingDegrees * math.pi / 180.0;
+
+  final lat1 = origin.latitudeInRad;
+  final lng1 = origin.longitudeInRad;
+
+  final sinLat1 = math.sin(lat1);
+  final cosLat1 = math.cos(lat1);
+  final sinDelta = math.sin(angularDistance);
+  final cosDelta = math.cos(angularDistance);
+
+  final sinLat2 =
+      sinLat1 * cosDelta + cosLat1 * sinDelta * math.cos(bearingRad);
+  final lat2 = math.asin(sinLat2.clamp(-1.0, 1.0));
+  final lng2 =
+      lng1 +
+      math.atan2(
+        math.sin(bearingRad) * sinDelta * cosLat1,
+        cosDelta - sinLat1 * math.sin(lat2),
+      );
+
+  final normalizedLngDeg = ((lng2 * 180.0 / math.pi + 540.0) % 360.0) - 180.0;
+  return LatLng(lat2 * 180.0 / math.pi, normalizedLngDeg);
+}
+
+/// Resolves the shot origin used for tap-to-measure reticle calculations:
+/// uses live [playerPosition] when [isPlayerOnHole] is true (or when no tee
+/// pin is set), and otherwise falls back to the hole's Tee pin.
+LatLng? resolveMeasurementOrigin({
+  required CourseHolePin? pin,
+  required LatLng? playerPosition,
+}) {
+  final teePos = pin?.teePosition;
+  final greenPos = pin?.greenPosition;
+
+  if (playerPosition != null) {
+    if (teePos != null && greenPos != null) {
+      if (isPlayerOnHole(
+        player: playerPosition,
+        tee: teePos,
+        green: greenPos,
+      )) {
+        return playerPosition;
+      }
+      return teePos;
+    }
+    if (teePos != null) {
+      return teePos;
+    }
+    return playerPosition;
+  }
+
+  return teePos;
+}
+
+/// Finds the closest non-putter club from [clubs] whose saved `targetYardage`
+/// is within [maxToleranceYards] of [targetYards].
+///
+/// On an exact distance-delta tie, prefers the club with the slightly longer
+/// target yardage (or lower [UserClub.sortOrder]).
+UserClub? findMatchingClubForDistance({
+  required int targetYards,
+  required List<UserClub> clubs,
+  int maxToleranceYards = defaultClubSuggestionToleranceYards,
+}) {
+  if (targetYards <= 0 || clubs.isEmpty) return null;
+
+  UserClub? bestClub;
+  int? bestDelta;
+
+  for (final club in clubs) {
+    if (club.category == ClubCategory.putter) continue;
+    final clubYards = club.targetYardage;
+    if (clubYards == null || clubYards <= 0) continue;
+
+    final delta = (clubYards - targetYards).abs();
+    if (delta > maxToleranceYards) continue;
+
+    if (bestClub == null || delta < bestDelta!) {
+      bestClub = club;
+      bestDelta = delta;
+    } else if (delta == bestDelta) {
+      final currentBestYards = bestClub.targetYardage!;
+      if (clubYards > currentBestYards ||
+          (clubYards == currentBestYards &&
+              club.sortOrder < bestClub.sortOrder)) {
+        bestClub = club;
+      }
+    }
+  }
+
+  return bestClub;
+}
+
+/// Dual-segment distance breakdown for an interactive fairway target reticle.
+class TargetMeasurement {
+  final LatLng target;
+  final LatLng? origin;
+  final LatLng? green;
+  final int? originToTargetYards;
+  final int? targetToGreenYards;
+  final LatLng? originSegmentMidpoint;
+  final LatLng? greenSegmentMidpoint;
+  final UserClub? suggestedClub;
+
+  const TargetMeasurement({
+    required this.target,
+    this.origin,
+    this.green,
+    this.originToTargetYards,
+    this.targetToGreenYards,
+    this.originSegmentMidpoint,
+    this.greenSegmentMidpoint,
+    this.suggestedClub,
+  });
+
+  bool get hasOriginSegment =>
+      origin != null &&
+      originToTargetYards != null &&
+      originSegmentMidpoint != null;
+
+  bool get hasGreenSegment =>
+      green != null &&
+      targetToGreenYards != null &&
+      greenSegmentMidpoint != null;
+
+  /// Formats the Origin → Target inline badge label, appending the matched club
+  /// name when available (e.g., `172y · 6i`).
+  String? get carryLabel {
+    final yards = originToTargetYards;
+    if (yards == null) return null;
+    final club = suggestedClub;
+    if (club == null) return '${yards}y';
+    return '${yards}y · ${club.name}';
+  }
+
+  /// Formats the Target → Green approach badge label (e.g., `118y`).
+  String? get approachLabel {
+    final yards = targetToGreenYards;
+    if (yards == null) return null;
+    return '${yards}y';
+  }
+}
+
+/// Calculates dual-segment yardages (`Origin → Target` and `Target → Green`),
+/// badge midpoints, and optional My Bag club suggestion for a tapped [target].
+TargetMeasurement calculateTargetMeasurement({
+  required LatLng target,
+  required CourseHolePin? pin,
+  required LatLng? playerPosition,
+  List<UserClub> clubs = const <UserClub>[],
+  int clubToleranceYards = defaultClubSuggestionToleranceYards,
+}) {
+  final origin = resolveMeasurementOrigin(
+    pin: pin,
+    playerPosition: playerPosition,
+  );
+  final green = pin?.greenPosition;
+
+  final int? originToTargetYards = origin != null
+      ? calculateYardageBetween(
+          startLat: origin.latitude,
+          startLng: origin.longitude,
+          endLat: target.latitude,
+          endLng: target.longitude,
+        )
+      : null;
+
+  final int? targetToGreenYards = green != null
+      ? calculateYardageBetween(
+          startLat: target.latitude,
+          startLng: target.longitude,
+          endLat: green.latitude,
+          endLng: green.longitude,
+        )
+      : null;
+
+  final UserClub? suggestedClub = originToTargetYards != null
+      ? findMatchingClubForDistance(
+          targetYards: originToTargetYards,
+          clubs: clubs,
+          maxToleranceYards: clubToleranceYards,
+        )
+      : null;
+
+  return TargetMeasurement(
+    target: target,
+    origin: origin,
+    green: green,
+    originToTargetYards: originToTargetYards,
+    targetToGreenYards: targetToGreenYards,
+    originSegmentMidpoint: origin != null
+        ? computeMidpoint(origin, target)
+        : null,
+    greenSegmentMidpoint: green != null ? computeMidpoint(target, green) : null,
+    suggestedClub: suggestedClub,
+  );
+}
+
+/// A single concentric fairway distance arc radiating back from a green pin.
+class FairwayDistanceArc {
+  final int yards;
+  final List<LatLng> points;
+  final LatLng labelPosition;
+
+  const FairwayDistanceArc({
+    required this.yards,
+    required this.points,
+    required this.labelPosition,
+  });
+}
+
+/// Builds concentric distance arcs (default `100y`, `150y`, `200y`) radiating
+/// back from [green] along the corridor toward [corridorOrigin] (falling back
+/// to due south when no corridor origin is available).
+List<FairwayDistanceArc> buildFairwayDistanceArcs({
+  required LatLng green,
+  LatLng? corridorOrigin,
+  List<int> yardages = defaultFairwayArcYards,
+  double halfSweepDegrees = defaultFairwayArcHalfSweepDegrees,
+  int segments = 24,
+}) {
+  final double centerBearing;
+  if (corridorOrigin != null &&
+      (corridorOrigin.latitude != green.latitude ||
+          corridorOrigin.longitude != green.longitude)) {
+    centerBearing = calculateCompassBearing(green, corridorOrigin);
+  } else {
+    centerBearing = 180.0;
+  }
+
+  final safeSegments = math.max(segments, 4);
+  final arcs = <FairwayDistanceArc>[];
+
+  for (final yards in yardages) {
+    if (yards <= 0) continue;
+    final startBearing = centerBearing - halfSweepDegrees;
+    final stepDegrees = (halfSweepDegrees * 2.0) / safeSegments;
+
+    final points = <LatLng>[];
+    for (var i = 0; i <= safeSegments; i++) {
+      final bearing = (startBearing + stepDegrees * i + 360.0) % 360.0;
+      points.add(
+        destinationPoint(
+          origin: green,
+          distanceYards: yards.toDouble(),
+          bearingDegrees: bearing,
+        ),
+      );
+    }
+
+    // Place label slightly toward the left side of the rotated fairway so it
+    // stays clear of the centerline aiming line and the right icon rail.
+    final labelBearing =
+        (centerBearing + halfSweepDegrees * 0.65 + 360.0) % 360.0;
+    final labelPosition = destinationPoint(
+      origin: green,
+      distanceYards: yards.toDouble(),
+      bearingDegrees: labelBearing,
+    );
+
+    arcs.add(
+      FairwayDistanceArc(
+        yards: yards,
+        points: List<LatLng>.unmodifiable(points),
+        labelPosition: labelPosition,
+      ),
+    );
+  }
+
+  return List<FairwayDistanceArc>.unmodifiable(arcs);
 }
