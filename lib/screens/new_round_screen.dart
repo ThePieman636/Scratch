@@ -33,11 +33,14 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
   bool _isSearching = false;
   bool _hasSearched = false;
   String? _searchError;
+  String? _searchInfoNotice;
   UnifiedCourseSearchSource? _resultSource;
   List<CourseSummary> _apiResults = const [];
   List<NearbyGolfCourse> _locationResults = const [];
   SearchRadiusOption _selectedRadius = SearchRadiusOption.miles15;
   bool _isStateLocationResult = false;
+  bool _isDirectNameLookupResult = false;
+  bool _skipApiHydration = false;
   String? _resolvedLocationHeader;
   String? _lastLocationQuery;
   GpsCoordinate? _lastNearMeCoords;
@@ -81,6 +84,8 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       _isSearching = true;
       _hasSearched = true;
       _searchError = null;
+      _searchInfoNotice = null;
+      _skipApiHydration = false;
       _lastNearMeCoords = null;
       _selectedCourse = null;
       _selectedTee = null;
@@ -101,19 +106,28 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
           result.locationResult != null) {
         final locationResult = result.locationResult!;
         final resolvedName = locationResult.resolvedLocation?.displayName;
-        final headerPrefix = locationResult.isStatewide
-            ? 'Courses in ${locationResult.resolvedLocation?.stateName ?? query}'
-            : 'Within ${effectiveRadius.label} of ${resolvedName != null && resolvedName.isNotEmpty ? resolvedName : query}';
+        final String? headerPrefix;
+        if (result.isDirectNameLookup) {
+          headerPrefix = null;
+        } else {
+          headerPrefix = locationResult.isStatewide
+              ? 'Courses in ${locationResult.resolvedLocation?.stateName ?? query}'
+              : 'Within ${effectiveRadius.label} of ${resolvedName != null && resolvedName.isNotEmpty ? resolvedName : query}';
+        }
 
         setState(() {
           _resultSource = UnifiedCourseSearchSource.location;
           _apiResults = const [];
           _locationResults = locationResult.courses;
           _resolvedLocationHeader = headerPrefix;
-          _lastLocationQuery = query;
+          _lastLocationQuery = result.isDirectNameLookup ? null : query;
+          _isDirectNameLookupResult = result.isDirectNameLookup;
           _isStateLocationResult =
-              isStateQuery ||
-              (locationResult.resolvedLocation?.isState ?? false);
+              !result.isDirectNameLookup &&
+              (isStateQuery ||
+                  (locationResult.resolvedLocation?.isState ?? false));
+          _skipApiHydration = result.courseApiUnavailable;
+          _searchInfoNotice = result.fallbackNotice;
           _isSearching = false;
         });
       } else {
@@ -123,7 +137,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
           _locationResults = const [];
           _resolvedLocationHeader = null;
           _lastLocationQuery = null;
+          _isDirectNameLookupResult = false;
           _isStateLocationResult = false;
+          _skipApiHydration = result.courseApiUnavailable;
+          _searchInfoNotice = result.fallbackNotice;
           _isSearching = false;
         });
       }
@@ -135,7 +152,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         _locationResults = const [];
         _resolvedLocationHeader = null;
         _lastLocationQuery = null;
+        _isDirectNameLookupResult = false;
         _isStateLocationResult = false;
+        _skipApiHydration = false;
+        _searchInfoNotice = null;
         _searchError = error.message;
         _isSearching = false;
       });
@@ -147,7 +167,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         _locationResults = const [];
         _resolvedLocationHeader = null;
         _lastLocationQuery = null;
+        _isDirectNameLookupResult = false;
         _isStateLocationResult = false;
+        _skipApiHydration = false;
+        _searchInfoNotice = null;
         _searchError = error.message;
         _isSearching = false;
       });
@@ -159,7 +182,10 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         _locationResults = const [];
         _resolvedLocationHeader = null;
         _lastLocationQuery = null;
+        _isDirectNameLookupResult = false;
         _isStateLocationResult = false;
+        _skipApiHydration = false;
+        _searchInfoNotice = null;
         _searchError = 'Could not search courses right now. Try Custom Course.';
         _isSearching = false;
       });
@@ -195,6 +221,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         _apiResults = const [];
         _locationResults = locationResult.courses;
         _resolvedLocationHeader = headerPrefix;
+        _isDirectNameLookupResult = false;
         _isStateLocationResult =
             matchUsStateQuery(query) != null ||
             (locationResult.resolvedLocation?.isState ?? false);
@@ -234,6 +261,8 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       _isSearching = true;
       _hasSearched = true;
       _searchError = null;
+      _searchInfoNotice = null;
+      _skipApiHydration = false;
       _selectedCourse = null;
       _selectedTee = null;
       _selectedCourseNotice = null;
@@ -258,6 +287,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         _apiResults = const [];
         _lastNearMeCoords = coords;
         _lastLocationQuery = null;
+        _isDirectNameLookupResult = false;
         _isStateLocationResult = false;
         _locationResults = result.courses;
         _resolvedLocationHeader =
@@ -363,6 +393,7 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         .hydrateNearbyCourse(
           nearby: nearby,
           courseApiService: ref.read(courseApiServiceProvider),
+          skipApiLookup: _skipApiHydration,
         );
     if (!mounted) return;
 
@@ -530,7 +561,9 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
       return _buildSelectedCourseDetails(colorScheme, _selectedCourse!);
     }
 
-    final showRadiusChips = _resultSource == UnifiedCourseSearchSource.location;
+    final showRadiusChips =
+        _resultSource == UnifiedCourseSearchSource.location &&
+        !_isDirectNameLookupResult;
     final radiusOptions = <SearchRadiusOption>[
       SearchRadiusOption.miles15,
       SearchRadiusOption.miles30,
@@ -607,6 +640,36 @@ class _NewRoundScreenState extends ConsumerState<NewRoundScreen> {
         if (_searchError != null) ...[
           _buildErrorCard(colorScheme, _searchError!),
           const SizedBox(height: 12),
+        ],
+        if (_searchInfoNotice != null &&
+            !_isSearching &&
+            !_isLoadingCourse) ...[
+          Container(
+            key: const ValueKey('search-fallback-notice'),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHigh,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: colorScheme.outline),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.map_outlined, size: 16, color: colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    _searchInfoNotice!,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
         ],
         if (showRadiusChips &&
             _resolvedLocationHeader != null &&

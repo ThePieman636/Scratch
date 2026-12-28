@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_course_search_service.dart';
 
@@ -654,10 +656,12 @@ void main() {
         );
 
         expect(courseApiCalls, 1);
-        expect(nominatimCalls, 1);
+        // 1 for "Springfield golf" + 1 for raw "Springfield" (which warms geocode cache).
+        expect(nominatimCalls, 2);
         expect(overpassCalls, 1);
         expect(result.source, UnifiedCourseSearchSource.location);
         expect(result.fellBackToLocation, isTrue);
+        expect(result.isDirectNameLookup, isFalse);
         expect(
           result.locationResult?.courses.single.name,
           'Horton Smith Golf Course',
@@ -687,6 +691,241 @@ void main() {
         expect(result.apiCourses, isEmpty);
         expect(result.locationResult, isNull);
         expect(result.fellBackToLocation, isFalse);
+      },
+    );
+
+    test(
+      'searchCoursesByName queries Nominatim with golf focus, prioritizes leisure=golf_course, filters non-golf POIs, and caches results',
+      () async {
+        var nominatimCalls = 0;
+        final mockClient = MockClient((request) async {
+          nominatimCalls++;
+          expect(request.url.host, 'nominatim.openstreetmap.org');
+          expect(request.url.queryParameters['format'], 'json');
+          expect(request.url.queryParameters['countrycodes'], 'us');
+          expect(request.url.queryParameters['addressdetails'], '1');
+          expect(request.url.queryParameters['limit'], '10');
+          expect(request.url.queryParameters['q'], 'betty allison golf');
+
+          return http.Response(
+            jsonEncode([
+              // Road should be ignored even if it contains "golf"
+              {
+                'osm_type': 'way',
+                'osm_id': 9001,
+                'class': 'highway',
+                'type': 'residential',
+                'name': 'Betty Allison Golf Road',
+                'display_name': 'Betty Allison Golf Road, Springfield, MO',
+                'lat': '37.1600',
+                'lon': '-93.2600',
+              },
+              // Generic golf-named building (lower priority than leisure=golf_course)
+              {
+                'osm_type': 'node',
+                'osm_id': 9002,
+                'class': 'shop',
+                'type': 'sports',
+                'name': 'Betty Allison Golf Shop',
+                'display_name': 'Betty Allison Golf Shop, Springfield, MO',
+                'lat': '37.1610',
+                'lon': '-93.2610',
+                'address': {
+                  'city': 'Springfield',
+                  'state': 'Missouri',
+                  'ISO3166-2-lvl4': 'US-MO',
+                },
+              },
+              // Explicit leisure=golf_course (highest priority)
+              {
+                'osm_type': 'way',
+                'osm_id': 9003,
+                'class': 'leisure',
+                'type': 'golf_course',
+                'name': 'Betty Allison Golf Course',
+                'display_name':
+                    'Betty Allison Golf Course, Springfield, Greene County, Missouri, USA',
+                'lat': '37.1520',
+                'lon': '-93.2550',
+                'address': {
+                  'city': 'Springfield',
+                  'state': 'Missouri',
+                  'ISO3166-2-lvl4': 'US-MO',
+                },
+              },
+            ]),
+            200,
+          );
+        });
+
+        final service = LocationCourseSearchService(client: mockClient);
+        final courses = await service.searchCoursesByName(
+          'betty allison',
+          nearLocation: const LatLng(37.2090, -93.2923),
+        );
+
+        expect(courses.length, 2);
+        expect(courses.first.name, 'Betty Allison Golf Course');
+        expect(courses.first.locationLabel, 'Springfield, MO');
+        expect(courses.first.distanceMiles, isNotNull);
+        expect(courses[1].name, 'Betty Allison Golf Shop');
+
+        // Repeat lookup hits in-memory name search cache.
+        final cached = await service.searchCoursesByName(
+          '  BETTY ALLISON ',
+          nearLocation: const LatLng(37.2090, -93.2923),
+        );
+        expect(cached.length, 2);
+        expect(nominatimCalls, 1);
+      },
+    );
+
+    test(
+      'falls back seamlessly to OSM searchCoursesByName when CourseApiService times out without running Overpass',
+      () async {
+        var courseApiCalls = 0;
+        var overpassCalls = 0;
+
+        final timingOutApi = CourseApiService(
+          client: MockClient((_) {
+            courseApiCalls++;
+            throw TimeoutException('OpenGolfAPI timed out');
+          }),
+        );
+
+        final osmClient = MockClient((request) async {
+          if (request.url.host == 'nominatim.openstreetmap.org') {
+            return http.Response(
+              jsonEncode([
+                {
+                  'osm_type': 'way',
+                  'osm_id': 7701,
+                  'class': 'leisure',
+                  'type': 'golf_course',
+                  'name': 'Betty Allison Golf Course',
+                  'display_name':
+                      'Betty Allison Golf Course, Springfield, Missouri, USA',
+                  'lat': '37.1520',
+                  'lon': '-93.2550',
+                  'address': {
+                    'city': 'Springfield',
+                    'state': 'Missouri',
+                    'ISO3166-2-lvl4': 'US-MO',
+                  },
+                },
+              ]),
+              200,
+            );
+          }
+          overpassCalls++;
+          return http.Response(jsonEncode({'elements': []}), 200);
+        });
+
+        final locationService = LocationCourseSearchService(client: osmClient);
+        final result = await locationService.searchUnified(
+          query: 'betty allison',
+          radius: SearchRadiusOption.miles15,
+          courseApiService: timingOutApi,
+        );
+
+        expect(courseApiCalls, 1);
+        expect(overpassCalls, 0);
+        expect(result.source, UnifiedCourseSearchSource.location);
+        expect(result.fellBackToLocation, isTrue);
+        expect(result.isDirectNameLookup, isTrue);
+        expect(result.courseApiUnavailable, isTrue);
+        expect(result.fallbackNotice, 'Showing map search results');
+        expect(
+          result.locationResult?.courses.single.name,
+          'Betty Allison Golf Course',
+        );
+
+        // Skipping API lookup during hydration returns immediately with 0 extra API calls.
+        final hydrated = await locationService.hydrateNearbyCourse(
+          nearby: result.locationResult!.courses.single,
+          courseApiService: timingOutApi,
+          skipApiLookup: true,
+        );
+        expect(courseApiCalls, 1);
+        expect(hydrated.hasOfficialTees, isFalse);
+        expect(hydrated.course.displayName, 'Betty Allison Golf Course');
+        expect(hydrated.course.location?.latitude, closeTo(37.1520, 1e-4));
+      },
+    );
+
+    test(
+      'falls back seamlessly to OSM when CourseApiService fails with HTTP 500 or 429',
+      () async {
+        final serverErrorApi = CourseApiService(
+          client: MockClient((_) async => http.Response('Server Error', 503)),
+        );
+        final osmClient = MockClient((request) async {
+          if (request.url.host == 'nominatim.openstreetmap.org') {
+            return http.Response(
+              jsonEncode([
+                {
+                  'osm_type': 'way',
+                  'osm_id': 7702,
+                  'class': 'leisure',
+                  'type': 'golf_course',
+                  'name': 'Rivercut Golf Course',
+                  'display_name': 'Rivercut Golf Course, Springfield, MO',
+                  'lat': '37.1300',
+                  'lon': '-93.3300',
+                  'address': {
+                    'city': 'Springfield',
+                    'state': 'Missouri',
+                    'ISO3166-2-lvl4': 'US-MO',
+                  },
+                },
+              ]),
+              200,
+            );
+          }
+          return http.Response(jsonEncode({'elements': []}), 200);
+        });
+
+        final locationService = LocationCourseSearchService(client: osmClient);
+        final result = await locationService.searchUnified(
+          query: 'rivercut',
+          radius: SearchRadiusOption.miles15,
+          courseApiService: serverErrorApi,
+        );
+
+        expect(result.source, UnifiedCourseSearchSource.location);
+        expect(result.courseApiUnavailable, isTrue);
+        expect(result.fallbackNotice, 'Showing map search results');
+        expect(
+          result.locationResult?.courses.single.name,
+          'Rivercut Golf Course',
+        );
+      },
+    );
+
+    test(
+      'throws error only when both CourseApiService and OpenStreetMap fail',
+      () async {
+        final failingApi = CourseApiService(
+          client: MockClient((_) => throw TimeoutException('API timed out')),
+        );
+        final failingOsm = LocationCourseSearchService(
+          client: MockClient((_) => throw http.ClientException('Offline')),
+        );
+
+        await expectLater(
+          () => failingOsm.searchUnified(
+            query: 'betty allison',
+            radius: SearchRadiusOption.miles15,
+            courseApiService: failingApi,
+          ),
+          throwsA(
+            isA<LocationCourseSearchException>().having(
+              (e) => e.type,
+              'type',
+              LocationCourseSearchErrorType.network,
+            ),
+          ),
+        );
       },
     );
   });

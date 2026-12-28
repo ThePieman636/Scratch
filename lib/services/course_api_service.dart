@@ -30,6 +30,7 @@ class CourseApiException implements Exception {
 
 class CourseApiService {
   static const String defaultBaseUrl = 'https://api.opengolfapi.org';
+  static const Duration defaultTimeout = Duration(seconds: 9);
 
   final http.Client _client;
   final String? _injectedApiKey;
@@ -40,7 +41,7 @@ class CourseApiService {
     http.Client? client,
     String? apiKey,
     String baseUrl = defaultBaseUrl,
-    this.timeout = const Duration(seconds: 15),
+    this.timeout = defaultTimeout,
   }) : _client = client ?? http.Client(),
        _injectedApiKey = apiKey,
        _baseUrl = baseUrl.endsWith('/')
@@ -53,12 +54,12 @@ class CourseApiService {
   }
 
   Map<String, String> _buildHeaders() {
-    final headers = <String, String>{
-      HttpHeaders.acceptHeader: 'application/json',
-    };
+    // Use lowercase string keys matching HttpHeaders constants so requests
+    // behave identically on Android, iOS, and Web without dart:io HttpHeaders.
+    final headers = <String, String>{'accept': 'application/json'};
     final apiKey = _resolveApiKey();
     if (apiKey != null) {
-      headers[HttpHeaders.authorizationHeader] = 'Bearer $apiKey';
+      headers['authorization'] = 'Bearer $apiKey';
     }
     return headers;
   }
