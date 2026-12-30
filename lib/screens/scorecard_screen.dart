@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -5,9 +7,11 @@ import '../models/hole.dart';
 import '../models/round.dart';
 import '../models/shot.dart';
 import '../models/user_club.dart';
+import '../providers/hole_pins_provider.dart';
 import '../providers/round_provider.dart';
 import '../providers/user_clubs_provider.dart';
 import '../services/location_service.dart';
+import '../services/wakelock_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/hole_map_view.dart';
 import '../widgets/ui/glass_surface.dart';
@@ -26,8 +30,29 @@ class ScorecardScreen extends ConsumerStatefulWidget {
 class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
   int currentHole = 0; // Which hole we're looking at. Stays in local UI State
   bool _isCapturingGps = false;
+  bool _keepScreenAwake = true;
+  late final WakelockService _wakelockService;
   String? _locationError;
   String? _lastShotMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _wakelockService = ref.read(wakelockServiceProvider);
+    unawaited(_wakelockService.enable());
+  }
+
+  @override
+  void dispose() {
+    unawaited(_wakelockService.disable());
+    super.dispose();
+  }
+
+  void _toggleKeepScreenAwake() {
+    final next = !_keepScreenAwake;
+    setState(() => _keepScreenAwake = next);
+    unawaited(next ? _wakelockService.enable() : _wakelockService.disable());
+  }
 
   String _formatScoreToPar(int scoreToPar) {
     if (scoreToPar == 0) return 'E';
@@ -497,6 +522,8 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
           Positioned.fill(
             child: HoleMapView(
               courseKey: round.courseKey,
+              courseName: round.courseName,
+              holeExpectations: buildHoleScorecardExpectations(round.holes),
               holeNumber: hole.number,
               holePar: hole.par,
               holeYardage: hole.yardage,
@@ -504,6 +531,8 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
               fallbackLatitude: round.courseLatitude,
               fallbackLongitude: round.courseLongitude,
               bottomHudPadding: bottomHudPadding,
+              isKeepScreenAwake: _keepScreenAwake,
+              onToggleKeepScreenAwake: _toggleKeepScreenAwake,
               onBack: () => Navigator.of(context).maybePop(),
               onOpenFullScorecard: _showFullScorecardSheet,
               onPreviousHole: holeIndex > 0

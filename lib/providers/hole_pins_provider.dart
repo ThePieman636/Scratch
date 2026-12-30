@@ -1,9 +1,30 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../data/hole_pin_repository.dart';
 import '../models/course_hole_pin.dart';
+import '../models/hole.dart';
 import '../services/osm_hole_import_service.dart';
 import 'round_provider.dart';
+
+/// Builds scorecard expectations from a round's holes when the round carries
+/// real scorecard data (yardages or varied pars). Returns `null` for blank
+/// custom courses whose holes are all default Par 4 with no yardage so real
+/// Par 3 / Par 5 holes are never penalized.
+Map<int, HoleScorecardExpectation>? buildHoleScorecardExpectations(
+  List<Hole> holes,
+) {
+  if (holes.isEmpty) return null;
+  final hasScorecardData = holes.any(
+    (hole) => hole.yardage != null || hole.par != 4,
+  );
+  if (!hasScorecardData) return null;
+
+  return Map<int, HoleScorecardExpectation>.unmodifiable({
+    for (final hole in holes) hole.number: (par: hole.par, yards: hole.yardage),
+  });
+}
 
 /// Non-destructively merges OSM auto-imported holes onto existing saved pins:
 /// - Saved tee/green coordinates are NEVER overwritten.
@@ -73,11 +94,43 @@ Map<int, CourseHolePin> mergeHolePinsWithOsm({
   return Map<int, CourseHolePin>.unmodifiable(merged);
 }
 
+class CourseOsmImportStatusNotifier extends Notifier<OsmHoleImportStatus?> {
+  CourseOsmImportStatusNotifier(this.courseKey);
+
+  final String courseKey;
+
+  @override
+  OsmHoleImportStatus? build() => null;
+
+  void setStatus(OsmHoleImportStatus? status) {
+    state = status;
+  }
+}
+
+/// Reports the latest OSM hole import status (`success`, `unmapped`, or
+/// `networkFailure`) per course so the HUD can offer a compact Retry chip on
+/// network errors while staying quiet on genuinely unmapped courses.
+final courseOsmImportStatusProvider =
+    NotifierProvider.family<
+      CourseOsmImportStatusNotifier,
+      OsmHoleImportStatus?,
+      String
+    >(CourseOsmImportStatusNotifier.new);
+
 class CourseHolePinsNotifier extends AsyncNotifier<Map<int, CourseHolePin>> {
   CourseHolePinsNotifier(this.courseKey);
 
   final String courseKey;
   final Set<String> _attemptedOsmImports = <String>{};
+
+  void _publishImportStatus(OsmHoleImportStatus? status) {
+    Future.microtask(() {
+      if (!ref.mounted) return;
+      ref
+          .read(courseOsmImportStatusProvider(courseKey).notifier)
+          .setStatus(status);
+    });
+  }
 
   @override
   Future<Map<int, CourseHolePin>> build() async {
@@ -89,19 +142,34 @@ class CourseHolePinsNotifier extends AsyncNotifier<Map<int, CourseHolePin>> {
     final activeRound = ref.read(roundProvider);
     final lat = activeRound.courseLatitude;
     final lng = activeRound.courseLongitude;
-    if (activeRound.courseKey == courseKey && lat != null && lng != null) {
+    final activeCourseName = activeRound.courseName.trim();
+    final hasCoords = lat != null && lng != null;
+
+    if (activeRound.courseKey == courseKey &&
+        (hasCoords || activeCourseName.isNotEmpty)) {
       final totalHoles = activeRound.holes.length;
       if (_hasMissingPins(savedPins, expectedHoles: totalHoles)) {
-        final coordKey = _coordKey(lat, lng);
-        _attemptedOsmImports.add(coordKey);
-        final imported = await ref
+        final expectations = buildHoleScorecardExpectations(activeRound.holes);
+        final attemptKey = _attemptKey(
+          latitude: lat,
+          longitude: lng,
+          courseName: activeCourseName,
+        );
+        _attemptedOsmImports.add(attemptKey);
+        final result = await ref
             .read(osmHoleImportServiceProvider)
-            .fetchHolesNearCourse(latitude: lat, longitude: lng);
-        if (imported.isNotEmpty) {
+            .fetchHolesNearCourseWithStatus(
+              latitude: lat,
+              longitude: lng,
+              courseName: activeCourseName.isNotEmpty ? activeCourseName : null,
+              holeExpectations: expectations,
+            );
+        _publishImportStatus(result.status);
+        if (result.hasHoles) {
           return mergeHolePinsWithOsm(
             courseKey: courseKey,
             savedPins: savedPins,
-            importedHoles: imported,
+            importedHoles: result.holes,
           );
         }
       }
@@ -116,45 +184,76 @@ class CourseHolePinsNotifier extends AsyncNotifier<Map<int, CourseHolePin>> {
     state = await AsyncValue.guard(() => build());
   }
 
-  /// Queries [OsmHoleImportService] for ([latitude], [longitude]) when any
-  /// hole in `1..expectedHoles` is missing a tee or green pin, merging imported
-  /// pins non-destructively onto existing saved pins.
-  Future<void> importOsmPinsIfNeeded({
-    required double latitude,
-    required double longitude,
+  /// Queries [OsmHoleImportService] when any hole in `1..expectedHoles` is
+  /// missing a tee or green pin, merging imported pins non-destructively onto
+  /// existing saved pins. Supports geocoding by [courseName] when coordinates
+  /// are omitted, and [forceRetry] to re-attempt after transient failures.
+  Future<OsmHoleImportStatus?> importOsmPinsIfNeeded({
+    double? latitude,
+    double? longitude,
+    String? courseName,
+    Map<int, HoleScorecardExpectation>? holeExpectations,
     int expectedHoles = 18,
+    bool forceRetry = false,
   }) async {
-    final coordKey = _coordKey(latitude, longitude);
-    if (_attemptedOsmImports.contains(coordKey)) return;
+    final trimmedName = courseName?.trim();
+    final hasCoords = latitude != null && longitude != null;
+    if (!hasCoords && (trimmedName == null || trimmedName.isEmpty)) {
+      return null;
+    }
+
+    final attemptKey = _attemptKey(
+      latitude: latitude,
+      longitude: longitude,
+      courseName: trimmedName,
+    );
+    if (!forceRetry && _attemptedOsmImports.contains(attemptKey)) {
+      return ref.read(courseOsmImportStatusProvider(courseKey));
+    }
 
     Map<int, CourseHolePin> current;
     try {
       current = await future;
     } catch (_) {
-      return;
+      return null;
     }
-    if (!ref.mounted) return;
-    if (_attemptedOsmImports.contains(coordKey)) return;
+    if (!ref.mounted) return null;
+    if (!forceRetry && _attemptedOsmImports.contains(attemptKey)) {
+      return ref.read(courseOsmImportStatusProvider(courseKey));
+    }
     if (!_hasMissingPins(current, expectedHoles: expectedHoles)) {
-      _attemptedOsmImports.add(coordKey);
-      return;
+      _attemptedOsmImports.add(attemptKey);
+      return OsmHoleImportStatus.success;
     }
 
-    _attemptedOsmImports.add(coordKey);
-    final imported = await ref
+    _attemptedOsmImports.add(attemptKey);
+    final result = await ref
         .read(osmHoleImportServiceProvider)
-        .fetchHolesNearCourse(latitude: latitude, longitude: longitude);
-    if (!ref.mounted || imported.isEmpty) return;
+        .fetchHolesNearCourseWithStatus(
+          latitude: latitude,
+          longitude: longitude,
+          courseName: trimmedName,
+          holeExpectations: holeExpectations,
+        );
+    if (!ref.mounted) return null;
 
-    // Re-read the latest state so any manual pin placed while OSM was loading
-    // is never overwritten.
-    final latest = state.value ?? current;
-    final merged = mergeHolePinsWithOsm(
-      courseKey: courseKey,
-      savedPins: latest,
-      importedHoles: imported,
-    );
-    state = AsyncData(merged);
+    ref
+        .read(courseOsmImportStatusProvider(courseKey).notifier)
+        .setStatus(result.status);
+
+    if (result.hasHoles) {
+      // Re-read the latest state so any manual pin placed while OSM was loading
+      // is never overwritten.
+      final latest = state.value ?? current;
+      final merged = mergeHolePinsWithOsm(
+        courseKey: courseKey,
+        savedPins: latest,
+        importedHoles: result.holes,
+      );
+      state = AsyncData(merged);
+    }
+
+    return result.status;
   }
 
   Future<CourseHolePin> setTeePin({
@@ -237,8 +336,16 @@ class CourseHolePinsNotifier extends AsyncNotifier<Map<int, CourseHolePin>> {
     return false;
   }
 
-  String _coordKey(double lat, double lng) =>
-      '${lat.toStringAsFixed(3)},${lng.toStringAsFixed(3)}';
+  String _attemptKey({
+    double? latitude,
+    double? longitude,
+    String? courseName,
+  }) {
+    if (latitude != null && longitude != null) {
+      return '${latitude.toStringAsFixed(3)},${longitude.toStringAsFixed(3)}';
+    }
+    return 'name:${courseName?.toLowerCase() ?? ''}';
+  }
 }
 
 final courseHolePinsProvider =
