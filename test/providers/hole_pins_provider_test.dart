@@ -333,6 +333,111 @@ void main() {
       final state = container.read(courseHolePinsProvider(courseKey));
       expect(state.hasError, isFalse);
       expect(state.value?[1]?.teeLat, 37.1400);
+      expect(
+        container.read(courseOsmImportStatusProvider(courseKey)),
+        OsmHoleImportStatus.networkFailure,
+      );
     });
+
+    test(
+      'forceRetry recovers after networkFailure without overwriting saved Supabase pins',
+      () async {
+        const courseKey = 'retry links';
+        final repo = InMemoryHolePinRepository(
+          initialPins: [
+            CourseHolePin(
+              id: 'saved-1',
+              courseKey: courseKey,
+              holeNumber: 1,
+              teeLat: 37.1400,
+              teeLng: -93.3100,
+              greenLat: 37.1425,
+              greenLng: -93.3100,
+            ),
+          ],
+        );
+
+        var shouldFail = true;
+        final osmService = OsmHoleImportService(
+          fallbackOverpassUrls: const <String>[],
+          client: MockClient((_) async {
+            if (shouldFail) {
+              throw TimeoutException('temporary outage');
+            }
+            return http.Response(
+              jsonEncode({
+                'elements': [
+                  {
+                    'type': 'way',
+                    'id': 11,
+                    'tags': {'golf': 'hole', 'ref': '1'},
+                    'geometry': [
+                      {'lat': 37.1300, 'lon': -93.3200},
+                      {'lat': 37.1320, 'lon': -93.3200},
+                    ],
+                  },
+                  {
+                    'type': 'way',
+                    'id': 12,
+                    'tags': {'golf': 'hole', 'ref': '2'},
+                    'geometry': [
+                      {'lat': 37.1430, 'lon': -93.3095},
+                      {'lat': 37.1455, 'lon': -93.3095},
+                    ],
+                  },
+                ],
+              }),
+              200,
+            );
+          }),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(repo),
+            osmHoleImportServiceProvider.overrideWithValue(osmService),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await container.read(courseHolePinsProvider(courseKey).future);
+        final firstStatus = await container
+            .read(courseHolePinsProvider(courseKey).notifier)
+            .importOsmPinsIfNeeded(
+              latitude: 37.1420,
+              longitude: -93.3100,
+              expectedHoles: 9,
+            );
+        expect(firstStatus, OsmHoleImportStatus.networkFailure);
+        expect(
+          container.read(courseOsmImportStatusProvider(courseKey)),
+          OsmHoleImportStatus.networkFailure,
+        );
+
+        // Retry after outage resolves -> imports Hole 2 while keeping saved Hole 1 untouched
+        shouldFail = false;
+        final retryStatus = await container
+            .read(courseHolePinsProvider(courseKey).notifier)
+            .importOsmPinsIfNeeded(
+              latitude: 37.1420,
+              longitude: -93.3100,
+              expectedHoles: 9,
+              forceRetry: true,
+            );
+        expect(retryStatus, OsmHoleImportStatus.success);
+        expect(
+          container.read(courseOsmImportStatusProvider(courseKey)),
+          OsmHoleImportStatus.success,
+        );
+
+        final pins = container
+            .read(courseHolePinsProvider(courseKey))
+            .requireValue;
+        expect(pins[1]!.teeLat, 37.1400);
+        expect(pins[1]!.pinSource, HolePinSource.manual);
+        expect(pins[2]!.teeLat, 37.1430);
+        expect(pins[2]!.pinSource, HolePinSource.osmAutoImport);
+      },
+    );
   });
 }

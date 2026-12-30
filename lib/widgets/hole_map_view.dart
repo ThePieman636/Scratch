@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:ui' show lerpDouble;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart' hide Path;
@@ -11,6 +14,7 @@ import '../models/user_club.dart';
 import '../providers/hole_pins_provider.dart';
 import '../providers/user_clubs_provider.dart';
 import '../services/location_service.dart';
+import '../services/osm_hole_import_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/hole_map_geometry.dart';
 import 'ui/glass_surface.dart';
@@ -21,6 +25,7 @@ const String esriWorldImageryUrlTemplate =
 const LatLng _defaultMapCenter = LatLng(36.5685, -121.9490);
 const Duration _cameraAnimationDuration = Duration(milliseconds: 420);
 const Duration _reticleMoveAnimationDuration = Duration(milliseconds: 180);
+const Duration _autoMappedToastDuration = Duration(milliseconds: 3500);
 
 /// Optional override for the [TileProvider] used by [HoleMapView].
 ///
@@ -32,6 +37,8 @@ enum _PinPlacementMode { none, setTee, setGreen }
 
 class HoleMapView extends ConsumerStatefulWidget {
   final String courseKey;
+  final String? courseName;
+  final Map<int, HoleScorecardExpectation>? holeExpectations;
   final int holeNumber;
   final int holePar;
   final int? holeYardage;
@@ -42,11 +49,15 @@ class HoleMapView extends ConsumerStatefulWidget {
   final VoidCallback? onPreviousHole;
   final VoidCallback? onNextHole;
   final VoidCallback? onOpenFullScorecard;
+  final bool? isKeepScreenAwake;
+  final VoidCallback? onToggleKeepScreenAwake;
   final double bottomHudPadding;
 
   const HoleMapView({
     super.key,
     required this.courseKey,
+    this.courseName,
+    this.holeExpectations,
     required this.holeNumber,
     required this.holePar,
     this.holeYardage,
@@ -57,6 +68,8 @@ class HoleMapView extends ConsumerStatefulWidget {
     this.onPreviousHole,
     this.onNextHole,
     this.onOpenFullScorecard,
+    this.isKeepScreenAwake,
+    this.onToggleKeepScreenAwake,
     this.bottomHudPadding = 16.0,
   });
 
@@ -66,15 +79,22 @@ class HoleMapView extends ConsumerStatefulWidget {
 
 class _HoleMapViewState extends ConsumerState<HoleMapView>
     with TickerProviderStateMixin {
+  final GlobalKey _mapKey = GlobalKey();
   final MapController _mapController = MapController();
   StreamSubscription<GpsCoordinate>? _positionSubscription;
   AnimationController? _cameraAnimationController;
   AnimationController? _reticleAnimationController;
+  Timer? _autoMappedToastTimer;
 
   LatLng? _playerPosition;
   LatLng? _targetPosition;
   LatLng? _displayedTargetPosition;
+  bool _isDraggingTarget = false;
   bool _showDistanceArcs = false;
+  bool _showAutoMappedToast = false;
+  bool _hasShownAutoMappedToastForCourse = false;
+  bool _retryImportDismissed = false;
+  bool _isRetryingImport = false;
   String? _gpsStatusMessage;
   bool _gpsWarningDismissed = false;
   String? _pinErrorMessage;
@@ -95,23 +115,31 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   @override
   void didUpdateWidget(covariant HoleMapView oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final coordsChanged =
-        oldWidget.courseKey != widget.courseKey ||
+    final courseChanged = oldWidget.courseKey != widget.courseKey;
+    final importInputsChanged =
+        courseChanged ||
+        oldWidget.courseName != widget.courseName ||
         oldWidget.fallbackLatitude != widget.fallbackLatitude ||
         oldWidget.fallbackLongitude != widget.fallbackLongitude;
-    if (coordsChanged) {
+    if (importInputsChanged) {
+      if (courseChanged) {
+        _autoMappedToastTimer?.cancel();
+        _showAutoMappedToast = false;
+        _hasShownAutoMappedToastForCourse = false;
+        _retryImportDismissed = false;
+      }
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _triggerOsmHoleImportIfAvailable();
       });
     }
-    if (oldWidget.holeNumber != widget.holeNumber ||
-        oldWidget.courseKey != widget.courseKey) {
+    if (oldWidget.holeNumber != widget.holeNumber || courseChanged) {
       _stopReticleAnimation();
       setState(() {
         _placementMode = _PinPlacementMode.none;
         _pinErrorMessage = null;
         _targetPosition = null;
         _displayedTargetPosition = null;
+        _isDraggingTarget = false;
         _hasFramedPinsForCurrentHole = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -127,25 +155,80 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     }
   }
 
-  void _triggerOsmHoleImportIfAvailable() {
+  void _triggerOsmHoleImportIfAvailable({bool forceRetry = false}) {
     if (!mounted) return;
     final lat = widget.fallbackLatitude;
     final lng = widget.fallbackLongitude;
-    if (lat == null || lng == null) return;
+    final name = widget.courseName?.trim();
+    if ((lat == null || lng == null) && (name == null || name.isEmpty)) {
+      return;
+    }
     unawaited(
       ref
           .read(courseHolePinsProvider(widget.courseKey).notifier)
           .importOsmPinsIfNeeded(
             latitude: lat,
             longitude: lng,
+            courseName: name,
+            holeExpectations: widget.holeExpectations,
             expectedHoles: widget.totalHoles ?? 18,
+            forceRetry: forceRetry,
           ),
     );
+  }
+
+  Future<void> _handleRetryOsmImport() async {
+    if (_isRetryingImport) return;
+    setState(() {
+      _isRetryingImport = true;
+      _retryImportDismissed = false;
+    });
+    try {
+      await ref
+          .read(courseHolePinsProvider(widget.courseKey).notifier)
+          .importOsmPinsIfNeeded(
+            latitude: widget.fallbackLatitude,
+            longitude: widget.fallbackLongitude,
+            courseName: widget.courseName?.trim(),
+            holeExpectations: widget.holeExpectations,
+            expectedHoles: widget.totalHoles ?? 18,
+            forceRetry: true,
+          );
+    } finally {
+      if (mounted) {
+        setState(() => _isRetryingImport = false);
+      }
+    }
+  }
+
+  void _triggerAutoMappedToastIfNeeded(HolePinSource? pinSource) {
+    if (_hasShownAutoMappedToastForCourse) return;
+    if (pinSource != HolePinSource.osmAutoImport &&
+        pinSource != HolePinSource.mixed) {
+      return;
+    }
+    _hasShownAutoMappedToastForCourse = true;
+    _autoMappedToastTimer?.cancel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      setState(() => _showAutoMappedToast = true);
+      _autoMappedToastTimer = Timer(_autoMappedToastDuration, () {
+        if (!mounted) return;
+        setState(() => _showAutoMappedToast = false);
+      });
+    });
+  }
+
+  void _dismissAutoMappedToast() {
+    _autoMappedToastTimer?.cancel();
+    if (!_showAutoMappedToast) return;
+    setState(() => _showAutoMappedToast = false);
   }
 
   @override
   void dispose() {
     _positionSubscription?.cancel();
+    _autoMappedToastTimer?.cancel();
     _stopCameraAnimation();
     _stopReticleAnimation();
     _mapController.dispose();
@@ -167,6 +250,40 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
       controller.stop();
       controller.dispose();
       _reticleAnimationController = null;
+    }
+  }
+
+  void _handleTargetDragStart(DragStartDetails details) {
+    _stopReticleAnimation();
+    HapticFeedback.selectionClick();
+    setState(() => _isDraggingTarget = true);
+    _updateTargetFromGlobalOffset(details.globalPosition);
+  }
+
+  void _handleTargetDragUpdate(DragUpdateDetails details) {
+    _updateTargetFromGlobalOffset(details.globalPosition);
+  }
+
+  void _handleTargetDragEnd([DragEndDetails? _]) {
+    if (!_isDraggingTarget) return;
+    setState(() => _isDraggingTarget = false);
+  }
+
+  void _updateTargetFromGlobalOffset(Offset globalPosition) {
+    if (!_isMapReady) return;
+    final renderBox = _mapKey.currentContext?.findRenderObject() as RenderBox?;
+    if (renderBox == null) return;
+    final localOffset = renderBox.globalToLocal(globalPosition);
+    try {
+      final nextLatLng = _mapController.camera.screenOffsetToLatLng(
+        localOffset,
+      );
+      setState(() {
+        _targetPosition = nextLatLng;
+        _displayedTargetPosition = nextLatLng;
+      });
+    } catch (_) {
+      // Ignore if camera is not yet attached.
     }
   }
 
@@ -467,6 +584,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         );
       }
       if (!mounted) return;
+      _dismissAutoMappedToast();
       _frameHole(savedPin, animate: true);
     } catch (_) {
       if (!mounted) return;
@@ -491,6 +609,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
       if (nextMode != _PinPlacementMode.none) {
         _targetPosition = null;
         _displayedTargetPosition = null;
+        _isDraggingTarget = false;
       }
     });
   }
@@ -507,7 +626,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         holeNumber: widget.holeNumber,
       )),
     );
+    final osmImportStatus = ref.watch(
+      courseOsmImportStatusProvider(widget.courseKey),
+    );
     final tileProvider = ref.watch(holeMapTileProviderProvider);
+
+    _triggerAutoMappedToastIfNeeded(pinSource);
 
     // Frame smoothly once saved pins finish loading for the current hole.
     ref.listen<AsyncValue<Map<int, CourseHolePin>>>(
@@ -723,33 +847,61 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             ),
           ),
         ),
-      // Interactive Target Reticle marker (tap directly on reticle to dismiss)
-      if (measurement != null)
-        Marker(
-          key: const ValueKey('hole-map-target-reticle'),
-          point: measurement.target,
-          width: 48,
-          height: 48,
-          rotate: true,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: _clearTarget,
-            child: Tooltip(
-              message: 'Clear target',
-              child: _TargetReticleMarker(accentColor: colorScheme.primary),
-            ),
-          ),
-        ),
     ];
+
+    // Topmost interactive draggable Target Reticle (minimum 56x56 touch target)
+    final Marker? reticleMarker = measurement != null
+        ? Marker(
+            key: const ValueKey('hole-map-target-reticle'),
+            point: measurement.target,
+            width: 64,
+            height: 64,
+            rotate: true,
+            child: RawGestureDetector(
+              behavior: HitTestBehavior.opaque,
+              gestures: <Type, GestureRecognizerFactory>{
+                TapGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
+                      () => TapGestureRecognizer(),
+                      (recognizer) {
+                        recognizer.onTap = _clearTarget;
+                      },
+                    ),
+                _ReticlePanGestureRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                      _ReticlePanGestureRecognizer
+                    >(_ReticlePanGestureRecognizer.new, (recognizer) {
+                      recognizer
+                        ..onStart = _handleTargetDragStart
+                        ..onUpdate = _handleTargetDragUpdate
+                        ..onEnd = _handleTargetDragEnd
+                        ..onCancel = _handleTargetDragEnd;
+                    }),
+              },
+              child: Tooltip(
+                message: 'Drag to measure or tap to clear',
+                child: _TargetReticleMarker(
+                  accentColor: colorScheme.primary,
+                  isDragging: _isDraggingTarget,
+                ),
+              ),
+            ),
+          )
+        : null;
 
     final showGpsChip = _gpsStatusMessage != null && !_gpsWarningDismissed;
     final showClearTargetChip =
         _targetPosition != null && _placementMode == _PinPlacementMode.none;
-    final showAutoMappedBadge =
+    final showAutoMappedToast =
+        _showAutoMappedToast &&
         (pinSource == HolePinSource.osmAutoImport ||
             pinSource == HolePinSource.mixed) &&
-        _placementMode == _PinPlacementMode.none &&
-        !showClearTargetChip;
+        _placementMode == _PinPlacementMode.none;
+    final showRetryImportChip =
+        osmImportStatus == OsmHoleImportStatus.networkFailure &&
+        !_retryImportDismissed &&
+        (pin == null || (!pin.hasTee && !pin.hasGreen)) &&
+        _placementMode == _PinPlacementMode.none;
     final topSafePadding = MediaQuery.paddingOf(context).top;
 
     return Stack(
@@ -757,6 +909,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         // 100% edge-to-edge satellite map behind status bar and overlays
         Positioned.fill(
           child: FlutterMap(
+            key: _mapKey,
             mapController: _mapController,
             options: MapOptions(
               initialCenter: initialPlan.center,
@@ -764,6 +917,11 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
               initialRotation: initialPlan.rotationDegrees,
               minZoom: 3.0,
               maxZoom: holeMapMaxZoom,
+              interactionOptions: InteractionOptions(
+                flags: _isDraggingTarget
+                    ? InteractiveFlag.none
+                    : InteractiveFlag.all,
+              ),
               onMapReady: () {
                 _isMapReady = true;
                 final currentPin = ref.read(
@@ -785,11 +943,12 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
               ),
               if (polylines.isNotEmpty) PolylineLayer(polylines: polylines),
               if (markers.isNotEmpty) MarkerLayer(markers: markers),
+              if (reticleMarker != null) MarkerLayer(markers: [reticleMarker]),
             ],
           ),
         ),
 
-        // Floating Top Bar (inside SafeArea)
+        // Floating Top Bar (inside SafeArea) — kept minimal so the green & flagstick stay clear
         Positioned(
           top: topSafePadding + 10,
           left: 12,
@@ -821,12 +980,6 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
                   ],
                 ),
               ),
-              if (showAutoMappedBadge) ...[
-                const SizedBox(height: 6),
-                const _AutoMappedBadge(
-                  key: ValueKey('hole-map-auto-mapped-badge'),
-                ),
-              ],
               if (showClearTargetChip) ...[
                 const SizedBox(height: 8),
                 _ClearTargetChip(
@@ -842,17 +995,6 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
                       setState(() => _placementMode = _PinPlacementMode.none),
                 ),
               ],
-              if (showGpsChip) ...[
-                const SizedBox(height: 8),
-                _DismissibleStatusChip(
-                  key: const ValueKey('hole-map-gps-chip'),
-                  icon: Icons.location_off,
-                  text: _gpsStatusMessage!,
-                  accentColor: scratchColors.bogey,
-                  dismissTooltip: 'Dismiss GPS notice',
-                  onDismiss: () => setState(() => _gpsWarningDismissed = true),
-                ),
-              ],
               if (_pinErrorMessage != null) ...[
                 const SizedBox(height: 8),
                 _DismissibleStatusChip(
@@ -866,6 +1008,47 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             ],
           ),
         ),
+
+        // Bottom-Center Non-Blocking Status & Toast Pills (tucked clear of the green & flagstick)
+        if (showAutoMappedToast || showGpsChip || showRetryImportChip)
+          Positioned(
+            left: 124,
+            right: 68,
+            bottom: widget.bottomHudPadding + 8,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (showAutoMappedToast)
+                  _AutoMappedToast(
+                    key: const ValueKey('hole-map-auto-mapped-toast'),
+                    onDismiss: _dismissAutoMappedToast,
+                  ),
+                if (showRetryImportChip) ...[
+                  if (showAutoMappedToast) const SizedBox(height: 6),
+                  _RetryImportPill(
+                    key: const ValueKey('hole-map-retry-import-chip'),
+                    isRetrying: _isRetryingImport,
+                    onRetry: _handleRetryOsmImport,
+                    onDismiss: () =>
+                        setState(() => _retryImportDismissed = true),
+                  ),
+                ],
+                if (showGpsChip) ...[
+                  if (showAutoMappedToast || showRetryImportChip)
+                    const SizedBox(height: 6),
+                  _LocationOffPill(
+                    key: const ValueKey('hole-map-gps-chip'),
+                    showSettingsAction: !kIsWeb,
+                    onOpenSettings: () => unawaited(
+                      ref.read(locationServiceProvider).openAppSettings(),
+                    ),
+                    onDismiss: () =>
+                        setState(() => _gpsWarningDismissed = true),
+                  ),
+                ],
+              ],
+            ),
+          ),
 
         // Bottom-Left Live Yardage Card
         Positioned(
@@ -891,6 +1074,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             isSetGreenActive: _placementMode == _PinPlacementMode.setGreen,
             isSetTeeActive: _placementMode == _PinPlacementMode.setTee,
             isDistanceArcsActive: _showDistanceArcs,
+            isKeepScreenAwake: widget.isKeepScreenAwake,
             hasGreenPin: greenPos != null,
             hasPlayerGps: _playerPosition != null,
             isBusy: _isSavingPin,
@@ -899,6 +1083,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             onToggleSetTee: () =>
                 _togglePlacementMode(_PinPlacementMode.setTee),
             onToggleDistanceArcs: _toggleDistanceArcs,
+            onToggleKeepScreenAwake: widget.onToggleKeepScreenAwake,
             onRecenter: () => _handleRecenter(pin),
             onOpenFullScorecard: widget.onOpenFullScorecard,
           ),
@@ -1021,15 +1206,19 @@ class _TopHolePill extends StatelessWidget {
   }
 }
 
-class _AutoMappedBadge extends StatelessWidget {
-  const _AutoMappedBadge({super.key});
+class _AutoMappedToast extends StatelessWidget {
+  final VoidCallback onDismiss;
+
+  const _AutoMappedToast({super.key, required this.onDismiss});
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     return GlassSurface(
-      borderRadius: BorderRadius.circular(14),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      borderRadius: BorderRadius.circular(16),
+      borderColor: colorScheme.primary.withValues(alpha: 0.45),
+      onTap: onDismiss,
+      padding: const EdgeInsets.only(left: 10, right: 6, top: 4, bottom: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -1040,11 +1229,160 @@ class _AutoMappedBadge extends StatelessWidget {
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w600,
-              color: Colors.white70,
+              color: Colors.white,
               letterSpacing: 0.2,
             ),
           ),
+          const SizedBox(width: 4),
+          const Icon(Icons.close, size: 12, color: Colors.white60),
         ],
+      ),
+    );
+  }
+}
+
+class _LocationOffPill extends StatelessWidget {
+  final bool showSettingsAction;
+  final VoidCallback onOpenSettings;
+  final VoidCallback onDismiss;
+
+  const _LocationOffPill({
+    super.key,
+    required this.showSettingsAction,
+    required this.onOpenSettings,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final scratchColors = ScratchColors.of(context);
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(18),
+        borderColor: scratchColors.bogey.withValues(alpha: 0.55),
+        padding: const EdgeInsets.only(left: 10, right: 4, top: 3, bottom: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.location_off, size: 13, color: scratchColors.bogey),
+            const SizedBox(width: 5),
+            const Text(
+              'Location off',
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Colors.white,
+              ),
+            ),
+            if (showSettingsAction) ...[
+              Container(
+                width: 1,
+                height: 12,
+                margin: const EdgeInsets.symmetric(horizontal: 7),
+                color: const Color(0x33FFFFFF),
+              ),
+              GestureDetector(
+                key: const ValueKey('hole-map-location-settings-btn'),
+                behavior: HitTestBehavior.opaque,
+                onTap: onOpenSettings,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 2,
+                    vertical: 2,
+                  ),
+                  child: Text(
+                    'Settings',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+            IconButton(
+              tooltip: 'Dismiss GPS notice',
+              icon: const Icon(Icons.close, size: 13, color: Colors.white70),
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              onPressed: onDismiss,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RetryImportPill extends StatelessWidget {
+  final bool isRetrying;
+  final VoidCallback onRetry;
+  final VoidCallback onDismiss;
+
+  const _RetryImportPill({
+    super.key,
+    required this.isRetrying,
+    required this.onRetry,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(18),
+        borderColor: Colors.white24,
+        padding: const EdgeInsets.only(left: 10, right: 4, top: 3, bottom: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (isRetrying)
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(strokeWidth: 1.8),
+              )
+            else
+              const Icon(
+                Icons.cloud_off_rounded,
+                size: 13,
+                color: Colors.white70,
+              ),
+            const SizedBox(width: 6),
+            GestureDetector(
+              key: const ValueKey('hole-map-retry-import-btn'),
+              behavior: HitTestBehavior.opaque,
+              onTap: isRetrying ? null : onRetry,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                child: Text(
+                  isRetrying ? 'Retrying…' : 'Retry import',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Dismiss import retry',
+              icon: const Icon(Icons.close, size: 13, color: Colors.white70),
+              padding: EdgeInsets.zero,
+              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+              onPressed: onDismiss,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1172,12 +1510,14 @@ class _RightIconRail extends StatelessWidget {
   final bool isSetGreenActive;
   final bool isSetTeeActive;
   final bool isDistanceArcsActive;
+  final bool? isKeepScreenAwake;
   final bool hasGreenPin;
   final bool hasPlayerGps;
   final bool isBusy;
   final VoidCallback onToggleSetGreen;
   final VoidCallback onToggleSetTee;
   final VoidCallback onToggleDistanceArcs;
+  final VoidCallback? onToggleKeepScreenAwake;
   final VoidCallback onRecenter;
   final VoidCallback? onOpenFullScorecard;
 
@@ -1185,12 +1525,14 @@ class _RightIconRail extends StatelessWidget {
     required this.isSetGreenActive,
     required this.isSetTeeActive,
     required this.isDistanceArcsActive,
+    this.isKeepScreenAwake,
     required this.hasGreenPin,
     required this.hasPlayerGps,
     required this.isBusy,
     required this.onToggleSetGreen,
     required this.onToggleSetTee,
     required this.onToggleDistanceArcs,
+    this.onToggleKeepScreenAwake,
     required this.onRecenter,
     required this.onOpenFullScorecard,
   });
@@ -1199,6 +1541,7 @@ class _RightIconRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final scratchColors = ScratchColors.of(context);
+    final awakeOn = isKeepScreenAwake ?? false;
 
     return GlassSurface(
       key: const ValueKey('hole-map-icon-rail'),
@@ -1234,6 +1577,22 @@ class _RightIconRail extends StatelessWidget {
             iconColor: hasGreenPin ? Colors.white70 : Colors.white30,
             onPressed: onToggleDistanceArcs,
           ),
+          if (onToggleKeepScreenAwake != null) ...[
+            const _RailDivider(),
+            _RailIconButton(
+              key: const ValueKey('hole-map-wakelock-toggle'),
+              icon: awakeOn
+                  ? Icons.light_mode_rounded
+                  : Icons.light_mode_outlined,
+              tooltip: awakeOn
+                  ? 'Keep Screen Awake: On'
+                  : 'Keep Screen Awake: Off',
+              isActive: awakeOn,
+              activeColor: scratchColors.eagle,
+              iconColor: Colors.white70,
+              onPressed: onToggleKeepScreenAwake,
+            ),
+          ],
           const _RailDivider(),
           _RailIconButton(
             icon: Icons.my_location,
@@ -1366,7 +1725,6 @@ class _DismissibleStatusChip extends StatelessWidget {
   final VoidCallback onDismiss;
 
   const _DismissibleStatusChip({
-    super.key,
     required this.icon,
     required this.text,
     required this.accentColor,
@@ -1735,28 +2093,58 @@ class _DistanceArcLabel extends StatelessWidget {
 
 class _TargetReticleMarker extends StatelessWidget {
   final Color accentColor;
+  final bool isDragging;
 
-  const _TargetReticleMarker({required this.accentColor});
+  const _TargetReticleMarker({
+    required this.accentColor,
+    this.isDragging = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     return CustomPaint(
-      size: const Size(48, 48),
-      painter: _TargetReticlePainter(accentColor: accentColor),
+      size: const Size(64, 64),
+      painter: _TargetReticlePainter(
+        accentColor: accentColor,
+        isDragging: isDragging,
+      ),
     );
   }
 }
 
 class _TargetReticlePainter extends CustomPainter {
   final Color accentColor;
+  final bool isDragging;
 
-  const _TargetReticlePainter({required this.accentColor});
+  const _TargetReticlePainter({
+    required this.accentColor,
+    this.isDragging = false,
+  });
 
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final outerRadius = size.width * 0.34;
-    final innerRadius = size.width * 0.14;
+    final outerRadius = isDragging ? 20.0 : 16.0;
+    final innerRadius = isDragging ? 8.0 : 6.5;
+
+    // Expanded glowing emerald halo while dragging so target remains visible around thumb
+    if (isDragging) {
+      canvas.drawCircle(
+        center,
+        outerRadius + 9.0,
+        Paint()
+          ..color = accentColor.withValues(alpha: 0.34)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 7.0),
+      );
+      canvas.drawCircle(
+        center,
+        outerRadius + 6.5,
+        Paint()
+          ..color = accentColor.withValues(alpha: 0.85)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
+    }
 
     // Soft dark halo for high legibility over sunlit fairways & bunkers
     canvas.drawCircle(
@@ -1774,14 +2162,14 @@ class _TargetReticlePainter extends CustomPainter {
       Paint()..color = const Color(0x66090B0E),
     );
 
-    // Crisp white outer precision ring
+    // Crisp white outer precision ring (emerald-tinted when actively dragging)
     canvas.drawCircle(
       center,
       outerRadius,
       Paint()
-        ..color = Colors.white
+        ..color = isDragging ? accentColor : Colors.white
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0,
+        ..strokeWidth = isDragging ? 2.4 : 2.0,
     );
 
     // Four cardinal crosshair ticks (outer ring -> inner ring)
@@ -1829,10 +2217,14 @@ class _TargetReticlePainter extends CustomPainter {
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.6,
     );
-    canvas.drawCircle(center, 3.0, Paint()..color = accentColor);
     canvas.drawCircle(
       center,
-      3.0,
+      isDragging ? 3.5 : 3.0,
+      Paint()..color = accentColor,
+    );
+    canvas.drawCircle(
+      center,
+      isDragging ? 3.5 : 3.0,
       Paint()
         ..color = Colors.white
         ..style = PaintingStyle.stroke
@@ -1842,5 +2234,21 @@ class _TargetReticlePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _TargetReticlePainter oldDelegate) =>
-      oldDelegate.accentColor != accentColor;
+      oldDelegate.accentColor != accentColor ||
+      oldDelegate.isDragging != isDragging;
+}
+
+/// Eager [PanGestureRecognizer] for the draggable Target Reticle whose
+/// acceptance threshold sits below `FlutterMap`'s 18px vertical/horizontal
+/// drag recognizers so dragging the reticle never fights map panning, while
+/// stationary taps still cleanly dismiss the target.
+class _ReticlePanGestureRecognizer extends PanGestureRecognizer {
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final touchSlop = deviceTouchSlop ?? kTouchSlop;
+    return globalDistanceMoved.abs() > touchSlop * 0.35;
+  }
 }

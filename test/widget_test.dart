@@ -21,6 +21,7 @@ import 'package:scratch/services/course_api_service.dart';
 import 'package:scratch/services/location_course_search_service.dart';
 import 'package:scratch/services/location_service.dart';
 import 'package:scratch/services/osm_hole_import_service.dart';
+import 'package:scratch/services/wakelock_service.dart';
 import 'package:scratch/theme/app_theme.dart';
 import 'package:scratch/widgets/hole_map_view.dart';
 import 'package:scratch/widgets/ui/glass_surface.dart';
@@ -34,10 +35,29 @@ class _OfflineTileProvider extends TileProvider {
   }
 }
 
+class _FakeWakelockService extends WakelockService {
+  int enableCount = 0;
+  int disableCount = 0;
+  bool isEnabled = false;
+
+  @override
+  Future<void> enable() async {
+    enableCount++;
+    isEnabled = true;
+  }
+
+  @override
+  Future<void> disable() async {
+    disableCount++;
+    isEnabled = false;
+  }
+}
+
 class _FakeLocationService extends LocationService {
   final List<GpsCoordinate> positions;
   final LocationException? errorToThrow;
   int _index = 0;
+  int openAppSettingsCalls = 0;
 
   _FakeLocationService({this.positions = const [], this.errorToThrow});
 
@@ -58,6 +78,12 @@ class _FakeLocationService extends LocationService {
       return const Stream<GpsCoordinate>.empty();
     }
     return Stream<GpsCoordinate>.value(positions.first);
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    openAppSettingsCalls++;
+    return true;
   }
 }
 
@@ -933,8 +959,25 @@ void main() {
 
       expect(find.byType(FlutterMap), findsOneWidget);
       expect(find.byKey(const ValueKey('hole-map-gps-chip')), findsOneWidget);
-      expect(find.text('Location permission denied.'), findsOneWidget);
+      expect(find.text('Location off'), findsOneWidget);
+      expect(find.text('Settings'), findsOneWidget);
       expect(find.text('TEE → GREEN'), findsOneWidget);
+
+      // Compact Location off pill sits tucked at bottom, well clear of the green flagstick.
+      final gpsPillRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-gps-chip')),
+      );
+      final greenRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      expect(gpsPillRect.top, greaterThan(greenRect.bottom));
+
+      // Tapping Settings invokes LocationService.openAppSettings() on non-web.
+      await tester.tap(
+        find.byKey(const ValueKey('hole-map-location-settings-btn')),
+      );
+      await tester.pump();
+      expect(deniedLocation.openAppSettingsCalls, 1);
 
       // Dismiss compact GPS warning chip cleanly.
       await tester.tap(find.byTooltip('Dismiss GPS notice'));
@@ -1637,24 +1680,41 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Auto-imported tee & green pins render alongside the subtle Auto-mapped badge.
+      // Auto-imported tee & green pins render alongside a brief non-overlapping Auto-mapped toast.
       expect(find.byKey(const ValueKey('hole-map-tee-marker')), findsOneWidget);
       expect(
         find.byKey(const ValueKey('hole-map-green-marker')),
         findsOneWidget,
       );
       expect(
-        find.byKey(const ValueKey('hole-map-auto-mapped-badge')),
+        find.byKey(const ValueKey('hole-map-auto-mapped-toast')),
         findsOneWidget,
       );
       expect(find.text('Auto-mapped'), findsOneWidget);
+
+      // Verify Auto-mapped toast sits well clear of the red green flagstick.
+      final toastRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-auto-mapped-toast')),
+      );
+      final greenFlagRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      expect(toastRect.top, greaterThan(greenFlagRect.bottom));
+
       expect(
         find.byKey(const ValueKey('hole-map-front-back-hud')),
         findsOneWidget,
       );
       expect(find.text('TO GREEN'), findsOneWidget);
 
-      // Manually placing the green pin persists to HolePinRepository and clears Auto-mapped.
+      // Auto-mapped toast auto-dismisses cleanly after its brief display window.
+      await tester.pump(const Duration(seconds: 4));
+      expect(
+        find.byKey(const ValueKey('hole-map-auto-mapped-toast')),
+        findsNothing,
+      );
+
+      // Manually placing the green pin persists to HolePinRepository.
       await tester.tap(find.byTooltip('Set Green'));
       await tester.pumpAndSettle();
       expect(find.text('Tap map to place Green pin'), findsOneWidget);
@@ -1666,7 +1726,7 @@ void main() {
 
       expect(find.text('Tap map to place Green pin'), findsNothing);
       expect(
-        find.byKey(const ValueKey('hole-map-auto-mapped-badge')),
+        find.byKey(const ValueKey('hole-map-auto-mapped-toast')),
         findsNothing,
       );
       final savedPins = await pinRepo.fetchPinsForCourse('osm auto links');
@@ -1921,6 +1981,284 @@ void main() {
       );
       final afterPin = (await pinRepo.fetchPinsForCourse('reticle links'))[1]!;
       expect(afterPin.greenLat, isNot(equals(beforePin.greenLat)));
+    },
+  );
+
+  testWidgets(
+    'HoleMapView Target Reticle drags smoothly on a rotated fairway map without panning the map and updates yardage live',
+    (WidgetTester tester) async {
+      // Eastbound ~380-yard Par 4 -> rotated -90° so East points straight up.
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'drag-pin-1',
+            courseKey: 'rotated drag links',
+            holeNumber: 1,
+            teeLat: 36.5680,
+            teeLng: -121.9520,
+            greenLat: 36.5680,
+            greenLng: -121.9480,
+          ),
+        ],
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5680, longitude: -121.9518),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'rotated drag links',
+                holeNumber: 1,
+                holePar: 4,
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final mapWidget = tester.widget<FlutterMap>(find.byType(FlutterMap));
+      final cameraBefore = mapWidget.mapController!.camera;
+      expect(cameraBefore.rotation, closeTo(-90.0, 2.0));
+
+      // Place reticle near center of rotated fairway.
+      final mapRect = tester.getRect(find.byType(FlutterMap));
+      await tester.tapAt(mapRect.center);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      final reticleFinder = find.byKey(
+        const ValueKey('hole-map-target-reticle'),
+      );
+      expect(reticleFinder, findsOneWidget);
+
+      // Verify >= 56x56 touch target.
+      final reticleSize = tester.getSize(reticleFinder);
+      expect(reticleSize.width, greaterThanOrEqualTo(56.0));
+      expect(reticleSize.height, greaterThanOrEqualTo(56.0));
+
+      final beforeCenter = tester.getCenter(reticleFinder);
+      final approachBefore = tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byKey(const ValueKey('hole-map-approach-badge')),
+              matching: find.byType(Text),
+            ),
+          )
+          .data!;
+
+      // Drag reticle upward toward the green (East on the rotated map) by 90px.
+      await tester.drag(reticleFinder, const Offset(0, -90));
+      await tester.pumpAndSettle();
+
+      final afterCenter = tester.getCenter(reticleFinder);
+      final approachAfter = tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byKey(const ValueKey('hole-map-approach-badge')),
+              matching: find.byType(Text),
+            ),
+          )
+          .data!;
+      final cameraAfter = mapWidget.mapController!.camera;
+
+      // Reticle tracked the drag toward the green, approach yardage dropped,
+      // and the map camera did not pan away.
+      expect(afterCenter.dy, lessThan(beforeCenter.dy - 50));
+      expect(approachAfter, isNot(equals(approachBefore)));
+      expect(
+        cameraAfter.center.latitude,
+        closeTo(cameraBefore.center.latitude, 1e-6),
+      );
+      expect(
+        cameraAfter.center.longitude,
+        closeTo(cameraBefore.center.longitude, 1e-6),
+      );
+    },
+  );
+
+  testWidgets(
+    'ScorecardScreen enables wakelock by default, toggles it from HUD rail, and disables on dispose',
+    (WidgetTester tester) async {
+      final fakeWakelock = _FakeWakelockService();
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5680, longitude: -121.9490),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            osmHoleImportServiceProvider.overrideWithValue(
+              OsmHoleImportService(
+                fallbackOverpassUrls: const <String>[],
+                client: MockClient(
+                  (_) async => http.Response(jsonEncode({'elements': []}), 200),
+                ),
+              ),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+            wakelockServiceProvider.overrideWithValue(fakeWakelock),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Wakelock is not enabled on Home screen.
+      expect(fakeWakelock.enableCount, 0);
+
+      // Start a custom round -> enters ScorecardScreen -> wakelock enabled by default.
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Wakelock Links');
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      expect(fakeWakelock.enableCount, 1);
+      expect(fakeWakelock.isEnabled, isTrue);
+
+      // Toggle Keep Screen Awake OFF then ON from the right HUD icon rail.
+      final toggleFinder = find.byKey(
+        const ValueKey('hole-map-wakelock-toggle'),
+      );
+      expect(toggleFinder, findsOneWidget);
+
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fakeWakelock.disableCount, 1);
+      expect(fakeWakelock.isEnabled, isFalse);
+
+      await tester.tap(toggleFinder);
+      await tester.pumpAndSettle();
+      expect(fakeWakelock.enableCount, 2);
+      expect(fakeWakelock.isEnabled, isTrue);
+
+      // Leave ScorecardScreen -> dispose() always disables wakelock.
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(fakeWakelock.disableCount, 2);
+      expect(fakeWakelock.isEnabled, isFalse);
+    },
+  );
+
+  testWidgets(
+    'HoleMapView shows compact Retry import pill on OSM network failure and recovers on tap',
+    (WidgetTester tester) async {
+      var shouldFail = true;
+      final pinRepo = InMemoryHolePinRepository();
+      final osmService = OsmHoleImportService(
+        fallbackOverpassUrls: const <String>[],
+        client: MockClient((_) async {
+          if (shouldFail) {
+            throw TimeoutException('Overpass unreachable');
+          }
+          return http.Response(
+            jsonEncode({
+              'elements': [
+                {
+                  'type': 'way',
+                  'id': 911,
+                  'tags': {'golf': 'hole', 'ref': '1', 'par': '4'},
+                  'geometry': [
+                    {'lat': 37.1975, 'lon': -93.3000},
+                    {'lat': 37.2002, 'lon': -93.3000},
+                  ],
+                },
+              ],
+            }),
+            200,
+          );
+        }),
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 37.1980, longitude: -93.3000),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            osmHoleImportServiceProvider.overrideWithValue(osmService),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'retry ui links',
+                courseName: 'Retry UI Links',
+                holeNumber: 1,
+                holePar: 4,
+                totalHoles: 9,
+                fallbackLatitude: 37.1990,
+                fallbackLongitude: -93.3000,
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Network failure displays compact Retry import chip cleanly.
+      expect(
+        find.byKey(const ValueKey('hole-map-retry-import-chip')),
+        findsOneWidget,
+      );
+      expect(find.text('Retry import'), findsOneWidget);
+      expect(find.byKey(const ValueKey('hole-map-green-marker')), findsNothing);
+
+      // Tapping Retry import after network recovers imports Hole 1 pins & hides retry chip.
+      shouldFail = false;
+      await tester.tap(find.byKey(const ValueKey('hole-map-retry-import-btn')));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('hole-map-retry-import-chip')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+        findsOneWidget,
+      );
+      // Clean up auto-mapped toast timer before test teardown.
+      await tester.pump(const Duration(seconds: 4));
     },
   );
 }

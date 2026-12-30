@@ -144,6 +144,16 @@ class LocationService {
     );
     return (meters * metersToYardsFactor).round();
   }
+
+  /// Opens the platform app settings screen so the user can grant location
+  /// permissions on mobile devices. Returns `false` if unavailable.
+  Future<bool> openAppSettings() async {
+    try {
+      return await Geolocator.openAppSettings();
+    } catch (_) {
+      return false;
+    }
+  }
 }
 
 final locationServiceProvider = Provider<LocationService>((ref) {
