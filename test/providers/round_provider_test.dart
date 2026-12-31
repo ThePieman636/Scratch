@@ -166,5 +166,46 @@ void main() {
       notifier.startNewRound(courseName: 'Fresh', length: RoundLength.nine);
       expect(container.read(roundProvider).shots, isEmpty);
     });
+
+    test(
+      'stepHoleScore jumps to Par on + from 0, Birdie on - from 0, then steps +/-1 clamped 0..20',
+      () {
+        final notifier = container.read(roundProvider.notifier);
+        notifier.startNewRound(
+          courseName: 'Step Test',
+          length: RoundLength.nine,
+          holes: const [
+            Hole(number: 1, par: 4, fairwayHit: false),
+            Hole(number: 2, par: 3, fairwayHit: null),
+          ],
+        );
+
+        // Par 4: + from 0 jumps directly to 4 (Par), then + steps to 5.
+        notifier.stepHoleScore(0, increment: true);
+        expect(container.read(roundProvider).holes[0].score, 4);
+        notifier.stepHoleScore(0, increment: true);
+        expect(container.read(roundProvider).holes[0].score, 5);
+
+        // Stepping down back to 0 clears the hole score.
+        for (var i = 0; i < 5; i++) {
+          notifier.stepHoleScore(0, increment: false);
+        }
+        expect(container.read(roundProvider).holes[0].score, 0);
+
+        // Par 4: - from 0 jumps directly to 3 (Birdie).
+        notifier.stepHoleScore(0, increment: false);
+        expect(container.read(roundProvider).holes[0].score, 3);
+
+        // Par 3: - from 0 jumps directly to 2 (Birdie).
+        notifier.stepHoleScore(1, increment: false);
+        expect(container.read(roundProvider).holes[1].score, 2);
+
+        // Clamps upper bound at 20.
+        for (var i = 0; i < 25; i++) {
+          notifier.stepHoleScore(1, increment: true);
+        }
+        expect(container.read(roundProvider).holes[1].score, 20);
+      },
+    );
   });
 }

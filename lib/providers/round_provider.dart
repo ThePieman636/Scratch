@@ -20,8 +20,26 @@ class RoundNotifier extends Notifier<Round> {
     final updatedHoles = [...state.holes]; // Copies the list
     final hole = updatedHoles[holeIndex];
     updatedHoles[holeIndex] = hole.copyWith(
-      score: max(0, hole.score + delta),
+      score: (hole.score + delta).clamp(0, 20),
     ); // Triggers UI rebuild
+    state = state.copyWith(holes: updatedHoles);
+  }
+
+  /// Smart inline stroke stepper:
+  /// - From unscored (`0`): `+` jumps directly to the hole's par (1 tap for Par),
+  ///   and `−` jumps directly to `max(1, par - 1)` (1 tap for Birdie).
+  /// - Once scored (`> 0`): steps by ±1, clamped to `0..20` (allowing decrementing
+  ///   back to `0` to clear the hole score).
+  void stepHoleScore(int holeIndex, {required bool increment}) {
+    final updatedHoles = [...state.holes];
+    final hole = updatedHoles[holeIndex];
+    final int nextScore;
+    if (hole.score == 0) {
+      nextScore = (increment ? hole.par : max(1, hole.par - 1)).clamp(1, 20);
+    } else {
+      nextScore = (hole.score + (increment ? 1 : -1)).clamp(0, 20);
+    }
+    updatedHoles[holeIndex] = hole.copyWith(score: nextScore);
     state = state.copyWith(holes: updatedHoles);
   }
 

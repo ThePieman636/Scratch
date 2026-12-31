@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:latlong2/latlong.dart';
 
 import 'package:scratch/data/hole_pin_repository.dart';
 import 'package:scratch/data/round_repository.dart';
@@ -156,15 +157,12 @@ void main() {
         tester
             .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
             .data,
-        '0',
+        '–',
       );
-      expect(
-        tester.widget<Text>(find.byKey(const ValueKey('hud-round-score'))).data,
-        'E',
-      );
+      expect(find.byKey(const ValueKey('hud-hole-to-par-badge')), findsNothing);
 
-      // Open Add Score modal sheet.
-      await tester.tap(find.text('Add Score'));
+      // Open Hole Details modal sheet via the compact Stats button.
+      await tester.tap(find.text('Stats'));
       await tester.pumpAndSettle();
 
       // Decrementing at 0 stays clamped at 0.
@@ -424,8 +422,8 @@ void main() {
       await tester.tap(find.text('End Shot'));
       await tester.pumpAndSettle();
 
-      // Open Add Score modal to inspect shot list and finish round.
-      await tester.tap(find.text('Add Score'));
+      // Open Hole Details modal to inspect shot list and finish round.
+      await tester.tap(find.text('Stats'));
       await tester.pumpAndSettle();
       expect(find.text('#1 Driver — $expectedYards yds'), findsOneWidget);
 
@@ -438,10 +436,10 @@ void main() {
         findsOneWidget,
       );
 
-      // Go back to ScorecardScreen, reopen Add Score sheet, and delete the shot.
+      // Go back to ScorecardScreen, reopen Hole Details sheet, and delete the shot.
       await tester.pageBack();
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Add Score'));
+      await tester.tap(find.text('Stats'));
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.byIcon(Icons.delete_outline));
       await tester.tap(find.byIcon(Icons.delete_outline));
@@ -829,7 +827,12 @@ void main() {
       expect(find.byTooltip('Center map'), findsOneWidget);
       expect(find.byTooltip('Full Scorecard'), findsOneWidget);
       expect(find.text('Track Shot'), findsOneWidget);
-      expect(find.text('Add Score'), findsOneWidget);
+      expect(find.text('Stats'), findsOneWidget);
+      expect(find.text('Add Score'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hud-stroke-stepper-pill')),
+        findsOneWidget,
+      );
 
       // Yardage card & right icon rail float cleanly above the slim bottom bar without overlap.
       final bottomBarTop = tester
@@ -860,8 +863,8 @@ void main() {
       expect(savedPins[1]?.hasGreen, isTrue);
       expect(savedPins[1]?.hasTee, isTrue);
 
-      // Tap Add Score to open modal sheet, record a birdie (3 on Par 4), 1 putt, Fairway & GIR.
-      await tester.tap(find.text('Add Score'));
+      // Tap Stats to open Hole Details modal sheet, record a birdie (3 on Par 4), 1 putt, Fairway & GIR.
+      await tester.tap(find.text('Stats'));
       await tester.pumpAndSettle();
 
       for (var i = 0; i < 3; i++) {
@@ -880,7 +883,7 @@ void main() {
       );
       expect(find.byIcon(Icons.check_circle), findsNWidgets(2));
 
-      // Close Add Score sheet and verify bottom action bar reflects strokes (3) and running score (-1).
+      // Close Hole Details sheet and verify inline stepper pill reflects strokes (3) and hole-to-par (-1).
       await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
       expect(
@@ -890,7 +893,9 @@ void main() {
         '3',
       );
       expect(
-        tester.widget<Text>(find.byKey(const ValueKey('hud-round-score'))).data,
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-to-par-badge')))
+            .data,
         '-1',
       );
 
@@ -1862,7 +1867,8 @@ void main() {
         find.byKey(const ValueKey('hole-map-clear-target-chip')),
         findsOneWidget,
       );
-      expect(find.text('Clear Target'), findsOneWidget);
+      expect(find.text('Clear'), findsOneWidget);
+      expect(find.byTooltip('Clear Target'), findsOneWidget);
 
       // Verify carry badge displays yardage + matched club from My Bag (e.g. "180y · 6i").
       final carryTextWidget = tester.widget<Text>(
@@ -2259,6 +2265,319 @@ void main() {
       );
       // Clean up auto-mapped toast timer before test teardown.
       await tester.pump(const Duration(seconds: 4));
+    },
+  );
+
+  testWidgets(
+    'ScorecardScreen inline stroke stepper pill supports 1-tap Par/Birdie, zero overflow on 360px, live Hole Details sync, and final-hole Finish',
+    (WidgetTester tester) async {
+      // Simulate a narrow 360px mobile viewport to verify zero overflow/clipping.
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final fakeWakelock = _FakeWakelockService();
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5680, longitude: -121.9490),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            roundRepositoryProvider.overrideWithValue(
+              InMemoryRoundRepository(),
+            ),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holePinRepositoryProvider.overrideWithValue(
+              InMemoryHolePinRepository(),
+            ),
+            osmHoleImportServiceProvider.overrideWithValue(
+              OsmHoleImportService(
+                fallbackOverpassUrls: const <String>[],
+                client: MockClient(
+                  (_) async => http.Response(jsonEncode({'elements': []}), 200),
+                ),
+              ),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+            wakelockServiceProvider.overrideWithValue(fakeWakelock),
+          ],
+          child: const MyApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Start a 9-hole custom round -> enters ScorecardScreen on Hole 1 (Par 4).
+      await tester.tap(find.text('Start New Round'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom Course'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'Narrow Phone Links');
+      await tester.tap(find.text('9 Holes'));
+      await tester.pump();
+      await tester.tap(find.text('Start Round'));
+      await tester.pumpAndSettle();
+
+      // Verify zero layout overflow on 360px screen.
+      expect(tester.takeException(), isNull);
+
+      // Unscored state: muted dash '–' and no misleading 'E' badge.
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
+            .data,
+        '–',
+      );
+      expect(find.byKey(const ValueKey('hud-hole-to-par-badge')), findsNothing);
+
+      // Generous >= 40x40 touch targets on − and + buttons.
+      final decSize = tester.getSize(
+        find.byKey(const ValueKey('hud-strokes-decrement')),
+      );
+      final incSize = tester.getSize(
+        find.byKey(const ValueKey('hud-strokes-increment')),
+      );
+      expect(decSize.width, greaterThanOrEqualTo(40.0));
+      expect(decSize.height, greaterThanOrEqualTo(40.0));
+      expect(incSize.width, greaterThanOrEqualTo(40.0));
+      expect(incSize.height, greaterThanOrEqualTo(40.0));
+
+      // Streamlined dock actions: Add Score is gone, Track Shot & Stats are shown on Hole 1.
+      expect(find.text('Add Score'), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hud-track-shot-button')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('hud-stats-button')), findsOneWidget);
+      expect(find.byKey(const ValueKey('hud-finish-button')), findsNothing);
+
+      // 1 tap on + from 0 jumps directly to Par (4, E).
+      await tester.tap(find.byKey(const ValueKey('hud-strokes-increment')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
+            .data,
+        '4',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-to-par-badge')))
+            .data,
+        'E',
+      );
+
+      // Subsequent + steps by +1 -> 5 (+1).
+      await tester.tap(find.byKey(const ValueKey('hud-strokes-increment')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
+            .data,
+        '5',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-to-par-badge')))
+            .data,
+        '+1',
+      );
+
+      // Stepping − five times clears back to 0 ('–' without badge).
+      for (var i = 0; i < 5; i++) {
+        await tester.tap(find.byKey(const ValueKey('hud-strokes-decrement')));
+        await tester.pump();
+      }
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
+            .data,
+        '–',
+      );
+      expect(find.byKey(const ValueKey('hud-hole-to-par-badge')), findsNothing);
+
+      // 1 tap on − from 0 jumps directly to Birdie (3, -1).
+      await tester.tap(find.byKey(const ValueKey('hud-strokes-decrement')));
+      await tester.pump();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
+            .data,
+        '3',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-to-par-badge')))
+            .data,
+        '-1',
+      );
+
+      // Tapping the center readout opens Hole Details modal synchronized with dock stepper.
+      await tester.tap(find.byKey(const ValueKey('hud-stroke-pill-center')));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('scorecard-strokes-value')))
+            .data,
+        '3',
+      );
+
+      // Increment inside the sheet to 4 -> closes and stays live-synced on dock.
+      await tester.tap(find.byIcon(Icons.add_circle_outline));
+      await tester.pump();
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-strokes')))
+            .data,
+        '4',
+      );
+      expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('hud-hole-to-par-badge')))
+            .data,
+        'E',
+      );
+
+      // Jump to final hole (Hole 9 of 9) via Full Scorecard -> emerald Finish button appears.
+      await tester.tap(find.byTooltip('Full Scorecard'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('H9'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Hole 9'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey('hud-stats-button')), findsNothing);
+      expect(find.byKey(const ValueKey('hud-finish-button')), findsOneWidget);
+
+      // Hole Details (Stats) remains reachable on Hole 9 by tapping the center of the stepper pill.
+      await tester.tap(find.byKey(const ValueKey('hud-stroke-pill-center')));
+      await tester.pumpAndSettle();
+      expect(find.text('Putts'), findsOneWidget);
+      await tester.tap(find.text('Done'));
+      await tester.pumpAndSettle();
+
+      // Tapping Finish on the final hole navigates directly to SummaryScreen.
+      await tester.tap(find.byKey(const ValueKey('hud-finish-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Round Summary'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HoleMapView places Clear Target chip in top-right without overlapping Hole pill or flagstick and falls back to TEE -> GREEN when off-course on 360px viewport',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // ~390-yard Northbound Par 4 with front/back green bounds.
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'offcourse-pin-1',
+            courseKey: 'clear green links',
+            holeNumber: 1,
+            teeLat: 36.5660,
+            teeLng: -121.9500,
+            greenLat: 36.5692,
+            greenLng: -121.9500,
+            greenFrontPosition: const LatLng(36.56905, -121.9500),
+            greenBackPosition: const LatLng(36.56935, -121.9500),
+          ),
+        ],
+      );
+      // Player GPS is ~26 miles away (~45,800+ yards) — clearly off-course.
+      final offCourseLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.9450, longitude: -121.9500),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(offCourseLocation),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'clear green links',
+                holeNumber: 1,
+                holePar: 4,
+                holeYardage: 390,
+                totalHoles: 18,
+                onBack: () {},
+                onPreviousHole: () {},
+                onNextHole: () {},
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+
+      // Off-course GPS falls back to TEE -> GREEN (~390y) with Front/Back, never 45,000y+.
+      expect(find.text('TEE → GREEN'), findsOneWidget);
+      expect(find.text('TO GREEN'), findsNothing);
+      final yardageText = tester
+          .widget<Text>(find.byKey(const ValueKey('hole-map-distance-hud')))
+          .data!;
+      final parsedYards = int.parse(yardageText.replaceAll('y', ''));
+      expect(parsedYards, inInclusiveRange(350, 420));
+      expect(
+        find.byKey(const ValueKey('hole-map-front-back-hud')),
+        findsOneWidget,
+      );
+
+      // Green flagstick renders comfortably below the top Hole pill with zero overlap.
+      final topPillRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-top-pill')),
+      );
+      final greenMarkerRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      expect(greenMarkerRect.top, greaterThan(topPillRect.bottom));
+
+      // Place target reticle -> Clear Target chip sits in top-right without colliding with top Hole pill or green marker.
+      final mapRect = tester.getRect(find.byType(FlutterMap));
+      await tester.tapAt(mapRect.center);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+
+      final clearChipFinder = find.byKey(
+        const ValueKey('hole-map-clear-target-chip'),
+      );
+      expect(clearChipFinder, findsOneWidget);
+
+      final topPillRectAfter = tester.getRect(
+        find.byKey(const ValueKey('hole-map-top-pill')),
+      );
+      final clearRect = tester.getRect(clearChipFinder);
+      expect(clearRect.left, greaterThanOrEqualTo(topPillRectAfter.right));
+      expect(clearRect.top, lessThan(topPillRectAfter.bottom));
+      expect(clearRect.overlaps(topPillRectAfter), isFalse);
+      expect(clearRect.overlaps(greenMarkerRect), isFalse);
     },
   );
 }
