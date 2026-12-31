@@ -7,6 +7,9 @@ import 'package:latlong2/latlong.dart';
 import '../models/course_hole_pin.dart';
 import '../models/user_club.dart';
 import '../services/location_service.dart' show metersToYardsFactor;
+import '../services/weather_service.dart';
+import 'caddie_planner.dart';
+import 'plays_like_calculator.dart';
 
 /// Mean spherical Earth radius in meters (WGS84 / IUGG).
 const double _earthRadiusMeters = 6371008.8;
@@ -459,9 +462,14 @@ class TargetMeasurement {
   final LatLng? green;
   final int? originToTargetYards;
   final int? targetToGreenYards;
+  final int? carryPlaysLikeYards;
+  final int? approachPlaysLikeYards;
   final LatLng? originSegmentMidpoint;
   final LatLng? greenSegmentMidpoint;
   final UserClub? suggestedClub;
+  final UserClub? suggestedApproachClub;
+  final String? carryClubLabel;
+  final String? approachClubLabel;
 
   const TargetMeasurement({
     required this.target,
@@ -469,9 +477,14 @@ class TargetMeasurement {
     this.green,
     this.originToTargetYards,
     this.targetToGreenYards,
+    this.carryPlaysLikeYards,
+    this.approachPlaysLikeYards,
     this.originSegmentMidpoint,
     this.greenSegmentMidpoint,
     this.suggestedClub,
+    this.suggestedApproachClub,
+    this.carryClubLabel,
+    this.approachClubLabel,
   });
 
   bool get hasOriginSegment =>
@@ -484,32 +497,50 @@ class TargetMeasurement {
       targetToGreenYards != null &&
       greenSegmentMidpoint != null;
 
+  /// Effective carry yardage shown on the Origin → Target badge (Plays Like
+  /// when available, otherwise raw GPS yardage).
+  int? get effectiveCarryYards => carryPlaysLikeYards ?? originToTargetYards;
+
+  /// Effective approach yardage shown on the Target → Green badge (Plays Like
+  /// when available, otherwise raw GPS yardage).
+  int? get effectiveApproachYards =>
+      approachPlaysLikeYards ?? targetToGreenYards;
+
   /// Formats the Origin → Target inline badge label, appending the matched club
-  /// name when available (e.g., `172y · 6i`).
+  /// name when available (e.g., `189y · 5i`).
   String? get carryLabel {
-    final yards = originToTargetYards;
+    final yards = effectiveCarryYards;
     if (yards == null) return null;
-    final club = suggestedClub;
-    if (club == null) return '${yards}y';
-    return '${yards}y · ${club.name}';
+    final label = carryClubLabel ?? suggestedClub?.name;
+    if (label == null || label.isEmpty) return '${yards}y';
+    return '${yards}y · $label';
   }
 
-  /// Formats the Target → Green approach badge label (e.g., `118y`).
+  /// Formats the Target → Green approach badge label, appending the matched
+  /// approach club name when available (e.g., `137y · 9i`).
   String? get approachLabel {
-    final yards = targetToGreenYards;
+    final yards = effectiveApproachYards;
     if (yards == null) return null;
-    return '${yards}y';
+    final label = approachClubLabel ?? suggestedApproachClub?.name;
+    if (label == null || label.isEmpty) return '${yards}y';
+    return '${yards}y · $label';
   }
 }
 
 /// Calculates dual-segment yardages (`Origin → Target` and `Target → Green`),
-/// badge midpoints, and optional My Bag club suggestion for a tapped [target].
+/// badge midpoints, optional Plays Like adjustments, and My Bag club
+/// suggestions for both segments around a tapped/dragged [target].
 TargetMeasurement calculateTargetMeasurement({
   required LatLng target,
   required CourseHolePin? pin,
   required LatLng? playerPosition,
   List<UserClub> clubs = const <UserClub>[],
   int clubToleranceYards = defaultClubSuggestionToleranceYards,
+  CourseWeather? weather,
+  double? originElevationFeet,
+  double? targetElevationFeet,
+  double? greenElevationFeet,
+  bool playsLikeEnabled = true,
 }) {
   final origin = resolveMeasurementOrigin(
     pin: pin,
@@ -535,13 +566,88 @@ TargetMeasurement calculateTargetMeasurement({
         )
       : null;
 
-  final UserClub? suggestedClub = originToTargetYards != null
+  int? carryPlaysLikeYards;
+  if (playsLikeEnabled &&
+      origin != null &&
+      originToTargetYards != null &&
+      originToTargetYards > 0) {
+    final elevDiff = originElevationFeet != null && targetElevationFeet != null
+        ? targetElevationFeet - originElevationFeet
+        : null;
+    if (weather != null || elevDiff != null) {
+      final carryBearing = calculateCompassBearing(origin, target);
+      carryPlaysLikeYards = PlaysLikeCalculator.calculate(
+        actualYards: originToTargetYards,
+        shotBearingDeg: carryBearing,
+        elevationDiffFeet: elevDiff,
+        weather: weather,
+      ).playsLikeYards;
+    }
+  }
+
+  int? approachPlaysLikeYards;
+  if (playsLikeEnabled &&
+      green != null &&
+      targetToGreenYards != null &&
+      targetToGreenYards > 0) {
+    final elevDiff = targetElevationFeet != null && greenElevationFeet != null
+        ? greenElevationFeet - targetElevationFeet
+        : null;
+    if (weather != null || elevDiff != null) {
+      final approachBearing = calculateCompassBearing(target, green);
+      approachPlaysLikeYards = PlaysLikeCalculator.calculate(
+        actualYards: targetToGreenYards,
+        shotBearingDeg: approachBearing,
+        elevationDiffFeet: elevDiff,
+        weather: weather,
+      ).playsLikeYards;
+    }
+  }
+
+  final int? carryLookupYards = carryPlaysLikeYards ?? originToTargetYards;
+  final int? approachLookupYards = approachPlaysLikeYards ?? targetToGreenYards;
+
+  final UserClub? suggestedClub = carryLookupYards != null
       ? findMatchingClubForDistance(
-          targetYards: originToTargetYards,
+          targetYards: carryLookupYards,
           clubs: clubs,
           maxToleranceYards: clubToleranceYards,
         )
       : null;
+  final CaddieClubMatch? carryMatch =
+      suggestedClub == null && carryLookupYards != null
+      ? CaddiePlanner.matchClub(
+          actualYards: originToTargetYards!,
+          playsLikeYards: carryPlaysLikeYards,
+          clubs: clubs,
+          maxToleranceYards: clubToleranceYards,
+        )
+      : null;
+  final String? carryClubLabel =
+      suggestedClub?.name ??
+      (carryMatch != null && carryMatch.isShortPitch ? carryMatch.label : null);
+
+  final UserClub? suggestedApproachClub = approachLookupYards != null
+      ? findMatchingClubForDistance(
+          targetYards: approachLookupYards,
+          clubs: clubs,
+          maxToleranceYards: clubToleranceYards,
+        )
+      : null;
+  final CaddieClubMatch? approachMatch =
+      suggestedApproachClub == null && approachLookupYards != null
+      ? CaddiePlanner.matchClub(
+          actualYards: targetToGreenYards!,
+          playsLikeYards: approachPlaysLikeYards,
+          clubs: clubs,
+          maxToleranceYards: clubToleranceYards,
+        )
+      : null;
+  final String? approachClubLabel =
+      suggestedApproachClub?.name ??
+      (approachMatch != null && approachMatch.isShortPitch
+          ? approachMatch.label
+          : null);
 
   return TargetMeasurement(
     target: target,
@@ -549,11 +655,16 @@ TargetMeasurement calculateTargetMeasurement({
     green: green,
     originToTargetYards: originToTargetYards,
     targetToGreenYards: targetToGreenYards,
+    carryPlaysLikeYards: carryPlaysLikeYards,
+    approachPlaysLikeYards: approachPlaysLikeYards,
     originSegmentMidpoint: origin != null
         ? computeMidpoint(origin, target)
         : null,
     greenSegmentMidpoint: green != null ? computeMidpoint(target, green) : null,
     suggestedClub: suggestedClub,
+    suggestedApproachClub: suggestedApproachClub,
+    carryClubLabel: carryClubLabel,
+    approachClubLabel: approachClubLabel,
   );
 }
 
