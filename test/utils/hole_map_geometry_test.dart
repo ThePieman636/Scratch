@@ -209,7 +209,9 @@ void main() {
           viewportSize: const Size(390, 844),
         );
         expect(padding.right, greaterThan(padding.left));
-        expect(padding.bottom, greaterThan(padding.top));
+        // Top padding clears the top Hole pill + full 48px red flagstick (~44 + 140 = 184).
+        expect(padding.top, greaterThanOrEqualTo(180.0));
+        expect(padding.bottom, greaterThanOrEqualTo(150.0));
 
         final cameraFit = plan.toCameraFit(padding: padding);
         expect(cameraFit, isA<FitCoordinates>());
@@ -537,6 +539,77 @@ void main() {
             lessThan(1.0),
           );
         }
+      },
+    );
+  });
+
+  group('resolveHoleYardageDisplay (off-course yardage fallback)', () {
+    const tee = LatLng(36.5660, -121.9490);
+    final green = destinationPoint(
+      origin: tee,
+      distanceYards: 390,
+      bearingDegrees: 0,
+    );
+    final greenFront = destinationPoint(
+      origin: tee,
+      distanceYards: 375,
+      bearingDegrees: 0,
+    );
+    final greenBack = destinationPoint(
+      origin: tee,
+      distanceYards: 405,
+      bearingDegrees: 0,
+    );
+    final pin = CourseHolePin(
+      courseKey: 'pebble beach',
+      holeNumber: 1,
+      teeLat: tee.latitude,
+      teeLng: tee.longitude,
+      greenLat: green.latitude,
+      greenLng: green.longitude,
+      greenFrontPosition: greenFront,
+      greenBackPosition: greenBack,
+    );
+
+    test(
+      'uses live player GPS when on-hole and falls back to TEE -> GREEN when off-course',
+      () {
+        // On-hole player standing 150y from the green
+        final onHolePlayer = destinationPoint(
+          origin: green,
+          distanceYards: 150,
+          bearingDegrees: 180,
+        );
+        final onHoleDisplay = resolveHoleYardageDisplay(
+          pin: pin,
+          playerPosition: onHolePlayer,
+        );
+        expect(onHoleDisplay.isUsingLiveGps, isTrue);
+        expect(onHoleDisplay.liveDistanceToGreen, closeTo(150, 1));
+        expect(onHoleDisplay.frontDistanceYards, closeTo(135, 1));
+        expect(onHoleDisplay.backDistanceYards, closeTo(165, 1));
+
+        // Off-course player ~26 miles away (~45,000+ yards) -> falls back to TEE -> GREEN
+        const offCoursePlayer = LatLng(36.9400, -121.9490);
+        final offCourseDisplay = resolveHoleYardageDisplay(
+          pin: pin,
+          playerPosition: offCoursePlayer,
+        );
+        expect(offCourseDisplay.isUsingLiveGps, isFalse);
+        expect(offCourseDisplay.liveDistanceToGreen, isNull);
+        expect(offCourseDisplay.teeToGreenDistance, closeTo(390, 1));
+        expect(offCourseDisplay.frontDistanceYards, closeTo(375, 1));
+        expect(offCourseDisplay.backDistanceYards, closeTo(405, 1));
+
+        // Green-only pin with far off-course GPS suppresses giant distance
+        final greenOnly = pin.copyWith(clearTee: true);
+        final greenOnlyOffCourse = resolveHoleYardageDisplay(
+          pin: greenOnly,
+          playerPosition: offCoursePlayer,
+        );
+        expect(greenOnlyOffCourse.isUsingLiveGps, isFalse);
+        expect(greenOnlyOffCourse.liveDistanceToGreen, isNull);
+        expect(greenOnlyOffCourse.teeToGreenDistance, isNull);
       },
     );
   });

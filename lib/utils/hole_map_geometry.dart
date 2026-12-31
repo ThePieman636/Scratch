@@ -157,14 +157,15 @@ LatLngBounds buildHoleBounds(
 }
 
 /// Computes balanced asymmetric HUD padding for [CameraFit.coordinates],
-/// accounting for the top frosted glass hole header, floating bottom dock,
-/// bottom-left live yardage card, and right vertical icon rail.
+/// accounting for the top frosted glass hole header (plus comfortable room for
+/// the green & tall red flagstick below it), floating bottom dock, bottom-left
+/// live yardage card, and right vertical icon rail.
 EdgeInsets buildHoleCameraFitPadding({
   required EdgeInsets mediaPadding,
   required double bottomHudPadding,
   Size? viewportSize,
 }) {
-  var top = math.max(96.0, mediaPadding.top + 88.0);
+  var top = math.max(148.0, mediaPadding.top + 140.0);
   var bottom = math.max(124.0, bottomHudPadding + 32.0);
   var left = 44.0;
   var right = 64.0;
@@ -628,4 +629,78 @@ List<FairwayDistanceArc> buildFairwayDistanceArcs({
   }
 
   return List<FairwayDistanceArc>.unmodifiable(arcs);
+}
+
+/// Yardage readout resolved for the bottom-left HUD card, guarding against
+/// nonsensical off-course distances (e.g., `45892y TO GREEN`).
+class HoleYardageDisplay {
+  final int? liveDistanceToGreen;
+  final int? teeToGreenDistance;
+  final int? frontDistanceYards;
+  final int? backDistanceYards;
+  final bool isUsingLiveGps;
+
+  const HoleYardageDisplay({
+    this.liveDistanceToGreen,
+    this.teeToGreenDistance,
+    this.frontDistanceYards,
+    this.backDistanceYards,
+    this.isUsingLiveGps = false,
+  });
+}
+
+/// Resolves bottom-left yardage card distances for [pin] and [playerPosition].
+///
+/// - When both Tee and Green pins exist, uses live player GPS only while
+///   [isPlayerOnHole] is true; otherwise falls back cleanly to `TEE → GREEN`
+///   (and front/back green distances measured from Tee).
+/// - When only a Green pin exists, uses live player GPS while within
+///   [maxOnCourseDistanceYards] of the green.
+HoleYardageDisplay resolveHoleYardageDisplay({
+  required CourseHolePin? pin,
+  required LatLng? playerPosition,
+}) {
+  final teePos = pin?.teePosition;
+  final greenPos = pin?.greenPosition;
+
+  if (pin == null || greenPos == null) {
+    return const HoleYardageDisplay();
+  }
+
+  var useLiveGps = false;
+  if (playerPosition != null) {
+    if (teePos != null) {
+      useLiveGps = isPlayerOnHole(
+        player: playerPosition,
+        tee: teePos,
+        green: greenPos,
+      );
+    } else {
+      final yardsFromGreen = pin.distanceToGreenYards(playerPosition);
+      useLiveGps =
+          yardsFromGreen != null && yardsFromGreen <= maxOnCourseDistanceYards;
+    }
+  }
+
+  if (useLiveGps) {
+    return HoleYardageDisplay(
+      liveDistanceToGreen: pin.distanceToGreenYards(playerPosition!),
+      teeToGreenDistance: pin.teeToGreenYards,
+      frontDistanceYards: pin.distanceToGreenFrontYards(playerPosition),
+      backDistanceYards: pin.distanceToGreenBackYards(playerPosition),
+      isUsingLiveGps: true,
+    );
+  }
+
+  return HoleYardageDisplay(
+    liveDistanceToGreen: null,
+    teeToGreenDistance: pin.teeToGreenYards,
+    frontDistanceYards: teePos != null
+        ? pin.distanceToGreenFrontYards(teePos)
+        : null,
+    backDistanceYards: teePos != null
+        ? pin.distanceToGreenBackYards(teePos)
+        : null,
+    isUsingLiveGps: false,
+  );
 }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show HapticFeedback;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/hole.dart';
@@ -52,6 +53,13 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
     final next = !_keepScreenAwake;
     setState(() => _keepScreenAwake = next);
     unawaited(next ? _wakelockService.enable() : _wakelockService.disable());
+  }
+
+  void _stepHoleScore(int holeIndex, {required bool increment}) {
+    HapticFeedback.lightImpact();
+    ref
+        .read(roundProvider.notifier)
+        .stepHoleScore(holeIndex, increment: increment);
   }
 
   String _formatScoreToPar(int scoreToPar) {
@@ -577,13 +585,13 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
     required PendingShot? pendingShot,
     required ColorScheme colorScheme,
   }) {
-    final scoreToParText = _formatScoreToPar(round.scoreToPar);
-    final scoreToParColor = _scoreToParColor(context, round.scoreToPar);
+    final isFinalHole = holeIndex == round.holes.length - 1;
+    final int? holeToPar = hole.score > 0 ? hole.score - hole.par : null;
 
     return GlassSurface(
       key: const ValueKey('scorecard-bottom-bar'),
       borderRadius: BorderRadius.circular(24),
-      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -605,181 +613,182 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
           ],
           Row(
             children: [
-              // Left: current hole strokes + running round score-to-par
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(
-                        '${hole.score}',
-                        key: const ValueKey('hud-hole-strokes'),
-                        style: AppTheme.tabular(
-                          const TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                            height: 1.0,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 7,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scoreToParColor.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: scoreToParColor.withValues(alpha: 0.45),
-                          ),
-                        ),
-                        child: Text(
-                          scoreToParText,
-                          key: const ValueKey('hud-round-score'),
-                          style: AppTheme.tabular(
-                            TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              color: scoreToParColor,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  const Text(
-                    'STROKES',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.8,
-                      color: Colors.white54,
-                    ),
-                  ),
-                ],
+              // Left: Inline Carbon & White GlassSurface stroke stepper pill
+              _InlineStrokeStepperPill(
+                score: hole.score,
+                toParText: holeToPar != null
+                    ? _formatScoreToPar(holeToPar)
+                    : null,
+                toParColor: holeToPar != null
+                    ? _scoreToParColor(context, holeToPar)
+                    : Colors.white54,
+                accentColor: colorScheme.primary,
+                onDecrement: () => _stepHoleScore(holeIndex, increment: false),
+                onIncrement: () => _stepHoleScore(holeIndex, increment: true),
+                onTapCenter: () => _showAddScoreSheet(holeIndex),
               ),
-              const Spacer(),
-
-              // Center: Compact Track Shot / End Shot glass button
-              if (pendingShot == null)
-                OutlinedButton.icon(
-                  onPressed: _isCapturingGps
-                      ? null
-                      : () => _handleStartShot(hole.number),
-                  icon: _isCapturingGps
-                      ? const SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: Colors.white,
-                          ),
-                        )
-                      : const Icon(Icons.my_location, size: 16),
-                  label: const Text('Track Shot'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Color(0x38FFFFFF)),
-                    backgroundColor: const Color(0x26FFFFFF),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 11,
-                    ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(18),
-                    ),
-                    textStyle: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                )
-              else
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    OutlinedButton.icon(
-                      onPressed: _isCapturingGps
-                          ? null
-                          : () => _handleEndShot(pendingShot),
-                      icon: _isCapturingGps
-                          ? SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: colorScheme.primary,
-                              ),
-                            )
-                          : const Icon(Icons.flag_rounded, size: 16),
-                      label: const Text('End Shot'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: colorScheme.primary,
-                        side: BorderSide(color: colorScheme.primary),
-                        backgroundColor: colorScheme.primary.withValues(
-                          alpha: 0.14,
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 11,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        textStyle: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Cancel shot',
-                      icon: const Icon(
-                        Icons.close,
-                        size: 18,
-                        color: Colors.white70,
-                      ),
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints: const BoxConstraints(
-                        minWidth: 30,
-                        minHeight: 30,
-                      ),
-                      onPressed: _isCapturingGps
-                          ? null
-                          : () =>
-                                ref.read(pendingShotProvider.notifier).clear(),
-                    ),
-                  ],
-                ),
-
               const SizedBox(width: 8),
 
-              // Right: Primary fairway emerald Add Score button
-              FilledButton(
-                onPressed: () => _showAddScoreSheet(holeIndex),
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 11,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  textStyle: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
+              // Right: Streamlined Track Shot / End Shot + Stats (or emerald Finish on final hole)
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerRight,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (pendingShot == null)
+                          OutlinedButton.icon(
+                            key: const ValueKey('hud-track-shot-button'),
+                            onPressed: _isCapturingGps
+                                ? null
+                                : () => _handleStartShot(hole.number),
+                            icon: _isCapturingGps
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(Icons.my_location, size: 15),
+                            label: const Text('Track Shot'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Color(0x38FFFFFF)),
+                              backgroundColor: const Color(0x26FFFFFF),
+                              minimumSize: const Size(0, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          )
+                        else
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              OutlinedButton.icon(
+                                onPressed: _isCapturingGps
+                                    ? null
+                                    : () => _handleEndShot(pendingShot),
+                                icon: _isCapturingGps
+                                    ? SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                          color: colorScheme.primary,
+                                        ),
+                                      )
+                                    : const Icon(Icons.flag_rounded, size: 15),
+                                label: const Text('End Shot'),
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: colorScheme.primary,
+                                  side: BorderSide(color: colorScheme.primary),
+                                  backgroundColor: colorScheme.primary
+                                      .withValues(alpha: 0.14),
+                                  minimumSize: const Size(0, 40),
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 10,
+                                  ),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(18),
+                                  ),
+                                  textStyle: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Cancel shot',
+                                icon: const Icon(
+                                  Icons.close,
+                                  size: 16,
+                                  color: Colors.white70,
+                                ),
+                                visualDensity: VisualDensity.compact,
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(
+                                  minWidth: 26,
+                                  minHeight: 36,
+                                ),
+                                onPressed: _isCapturingGps
+                                    ? null
+                                    : () => ref
+                                          .read(pendingShotProvider.notifier)
+                                          .clear(),
+                              ),
+                            ],
+                          ),
+                        const SizedBox(width: 6),
+                        if (isFinalHole)
+                          FilledButton(
+                            key: const ValueKey('hud-finish-button'),
+                            onPressed: _navigateToSummary,
+                            style: FilledButton.styleFrom(
+                              backgroundColor: colorScheme.primary,
+                              foregroundColor: colorScheme.onPrimary,
+                              minimumSize: const Size(0, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            child: const Text('Finish'),
+                          )
+                        else
+                          OutlinedButton.icon(
+                            key: const ValueKey('hud-stats-button'),
+                            onPressed: () => _showAddScoreSheet(holeIndex),
+                            icon: const Icon(Icons.tune_rounded, size: 15),
+                            label: const Text('Stats'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: const BorderSide(color: Color(0x30FFFFFF)),
+                              backgroundColor: const Color(0x18FFFFFF),
+                              minimumSize: const Size(0, 40),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 10,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
-                child: const Text('Add Score'),
               ),
             ],
           ),
@@ -897,15 +906,18 @@ class _ScorecardScreenState extends ConsumerState<ScorecardScreen> {
         children: [
           Row(
             children: [
-              Text(
-                'Shots on Hole $holeNumber',
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: colorScheme.onSurface,
+              Expanded(
+                child: Text(
+                  'Shots on Hole $holeNumber',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 '${holeShots.length} logged',
                 style: AppTheme.tabular(
@@ -987,7 +999,7 @@ class _StatToggleTile extends StatelessWidget {
 
     return ScratchCard(
       borderRadius: 14,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
       backgroundColor: isActive
           ? colorScheme.primary.withValues(alpha: 0.12)
           : colorScheme.surface,
@@ -998,20 +1010,23 @@ class _StatToggleTile extends StatelessWidget {
         children: [
           Icon(
             isActive ? Icons.check_circle : Icons.circle_outlined,
-            size: 20,
+            size: 18,
             color: isActive
                 ? colorScheme.primary
                 : colorScheme.onSurfaceVariant,
           ),
-          const SizedBox(width: 8),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              color: isActive
-                  ? colorScheme.onSurface
-                  : colorScheme.onSurfaceVariant,
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                color: isActive
+                    ? colorScheme.onSurface
+                    : colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -1080,6 +1095,126 @@ class _HoleSummaryChip extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _InlineStrokeStepperPill extends StatelessWidget {
+  final int score;
+  final String? toParText;
+  final Color toParColor;
+  final Color accentColor;
+  final VoidCallback onDecrement;
+  final VoidCallback onIncrement;
+  final VoidCallback onTapCenter;
+
+  const _InlineStrokeStepperPill({
+    required this.score,
+    required this.toParText,
+    required this.toParColor,
+    required this.accentColor,
+    required this.onDecrement,
+    required this.onIncrement,
+    required this.onTapCenter,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isScored = score > 0;
+
+    return GlassSurface(
+      key: const ValueKey('hud-stroke-stepper-pill'),
+      borderRadius: BorderRadius.circular(20),
+      fillColor: const Color(0x99111315),
+      borderColor: const Color(0x2EFFFFFF),
+      blurSigma: 12.0,
+      padding: EdgeInsets.zero,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          IconButton(
+            key: const ValueKey('hud-strokes-decrement'),
+            tooltip: 'Decrease strokes',
+            icon: const Icon(
+              Icons.remove_rounded,
+              size: 18,
+              color: Colors.white,
+            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            onPressed: onDecrement,
+          ),
+          Tooltip(
+            message: 'Hole details & stats',
+            child: InkWell(
+              key: const ValueKey('hud-stroke-pill-center'),
+              onTap: onTapCenter,
+              borderRadius: BorderRadius.circular(12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        isScored ? '$score' : '–',
+                        key: const ValueKey('hud-hole-strokes'),
+                        style: AppTheme.tabular(
+                          TextStyle(
+                            fontSize: isScored ? 18 : 22,
+                            fontWeight: FontWeight.w800,
+                            color: isScored ? Colors.white : Colors.white54,
+                            height: 1.0,
+                          ),
+                        ),
+                      ),
+                      if (isScored && toParText != null) ...[
+                        const SizedBox(height: 2),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 5,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: toParColor.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: toParColor.withValues(alpha: 0.5),
+                              width: 0.8,
+                            ),
+                          ),
+                          child: Text(
+                            toParText!,
+                            key: const ValueKey('hud-hole-to-par-badge'),
+                            style: AppTheme.tabular(
+                              TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                                color: toParColor,
+                                height: 1.0,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey('hud-strokes-increment'),
+            tooltip: 'Increase strokes',
+            icon: Icon(Icons.add_rounded, size: 18, color: accentColor),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            onPressed: onIncrement,
+          ),
+        ],
       ),
     );
   }

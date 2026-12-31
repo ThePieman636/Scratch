@@ -648,20 +648,17 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
 
     final teePos = pin?.teePosition;
     final greenPos = pin?.greenPosition;
-    final lineOrigin = _playerPosition ?? teePos;
+    final yardageDisplay = resolveHoleYardageDisplay(
+      pin: pin,
+      playerPosition: _playerPosition,
+    );
+    final lineOrigin = yardageDisplay.isUsingLiveGps ? _playerPosition : teePos;
     final initialPlan = _resolvePlan(pin);
 
-    final int? liveDistanceToGreen =
-        (_playerPosition != null && greenPos != null)
-        ? pin!.distanceToGreenYards(_playerPosition!)
-        : null;
-    final int? teeToGreenDistance = pin?.teeToGreenYards;
-    final int? frontDistanceYards = lineOrigin != null
-        ? pin?.distanceToGreenFrontYards(lineOrigin)
-        : null;
-    final int? backDistanceYards = lineOrigin != null
-        ? pin?.distanceToGreenBackYards(lineOrigin)
-        : null;
+    final int? liveDistanceToGreen = yardageDisplay.liveDistanceToGreen;
+    final int? teeToGreenDistance = yardageDisplay.teeToGreenDistance;
+    final int? frontDistanceYards = yardageDisplay.frontDistanceYards;
+    final int? backDistanceYards = yardageDisplay.backDistanceYards;
 
     final displayedTarget = _displayedTargetPosition;
     final userClubs = displayedTarget != null
@@ -747,7 +744,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         Polyline(
           points: [lineOrigin, greenPos],
           strokeWidth: 2.5,
-          color: _playerPosition != null
+          color: yardageDisplay.isUsingLiveGps
               ? colorScheme.primary
               : Colors.white.withValues(alpha: 0.92),
           pattern: aimDashPattern,
@@ -958,35 +955,43 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             children: [
               SizedBox(
                 height: 52,
-                child: Stack(
-                  alignment: Alignment.center,
+                child: Row(
                   children: [
                     if (widget.onBack != null)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: _CircularGlassButton(
-                          icon: Icons.arrow_back,
-                          tooltip: 'Back',
-                          onPressed: widget.onBack!,
+                      _CircularGlassButton(
+                        icon: Icons.arrow_back,
+                        tooltip: 'Back',
+                        onPressed: widget.onBack!,
+                      )
+                    else
+                      const SizedBox(width: 44),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Center(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: _TopHolePill(
+                            key: const ValueKey('hole-map-top-pill'),
+                            holeNumber: widget.holeNumber,
+                            holePar: widget.holePar,
+                            holeYardage: widget.holeYardage,
+                            onPreviousHole: widget.onPreviousHole,
+                            onNextHole: widget.onNextHole,
+                          ),
                         ),
                       ),
-                    _TopHolePill(
-                      holeNumber: widget.holeNumber,
-                      holePar: widget.holePar,
-                      holeYardage: widget.holeYardage,
-                      onPreviousHole: widget.onPreviousHole,
-                      onNextHole: widget.onNextHole,
                     ),
+                    const SizedBox(width: 6),
+                    if (showClearTargetChip)
+                      _ClearTargetChip(
+                        key: const ValueKey('hole-map-clear-target-chip'),
+                        onClear: _clearTarget,
+                      )
+                    else
+                      const SizedBox(width: 44),
                   ],
                 ),
               ),
-              if (showClearTargetChip) ...[
-                const SizedBox(height: 8),
-                _ClearTargetChip(
-                  key: const ValueKey('hole-map-clear-target-chip'),
-                  onClear: _clearTarget,
-                ),
-              ],
               if (_placementMode != _PinPlacementMode.none) ...[
                 const SizedBox(height: 8),
                 _PlacementChip(
@@ -1126,6 +1131,7 @@ class _TopHolePill extends StatelessWidget {
   final VoidCallback? onNextHole;
 
   const _TopHolePill({
+    super.key,
     required this.holeNumber,
     required this.holePar,
     required this.holeYardage,
@@ -1141,24 +1147,27 @@ class _TopHolePill extends StatelessWidget {
 
     return GlassSurface(
       borderRadius: BorderRadius.circular(26),
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
             icon: Icon(
               Icons.chevron_left,
-              size: 22,
+              size: 20,
               color: onPreviousHole != null ? Colors.white : Colors.white30,
+            ),
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
             tooltip: 'Previous hole',
             onPressed: onPreviousHole,
           ),
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1191,12 +1200,15 @@ class _TopHolePill extends StatelessWidget {
           IconButton(
             icon: Icon(
               Icons.chevron_right,
-              size: 22,
+              size: 20,
               color: onNextHole != null ? Colors.white : Colors.white30,
+            ),
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
-            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 34),
             tooltip: 'Next hole',
             onPressed: onNextHole,
           ),
@@ -1974,28 +1986,34 @@ class _ClearTargetChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return GlassSurface(
-      borderRadius: BorderRadius.circular(20),
-      borderColor: colorScheme.primary.withValues(alpha: 0.72),
-      borderWidth: 1.2,
-      onTap: onClear,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.gps_fixed_rounded, color: colorScheme.primary, size: 14),
-          const SizedBox(width: 6),
-          const Text(
-            'Clear Target',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
+    return Tooltip(
+      message: 'Clear Target',
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(20),
+        borderColor: colorScheme.primary.withValues(alpha: 0.72),
+        borderWidth: 1.2,
+        onTap: onClear,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.gps_fixed_rounded, color: colorScheme.primary, size: 13),
+            const SizedBox(width: 4),
+            const Text(
+              'Clear',
+              maxLines: 1,
+              softWrap: false,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                height: 1.0,
+              ),
             ),
-          ),
-          const SizedBox(width: 6),
-          const Icon(Icons.close, size: 14, color: Colors.white70),
-        ],
+            const SizedBox(width: 3),
+            const Icon(Icons.close, size: 13, color: Colors.white70),
+          ],
+        ),
       ),
     );
   }
