@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:scratch/models/course_hole_pin.dart';
 import 'package:scratch/models/user_club.dart';
+import 'package:scratch/services/weather_service.dart';
 import 'package:scratch/utils/hole_map_geometry.dart';
 
 void main() {
@@ -398,9 +399,10 @@ void main() {
           onHoleMeasurement.carryLabel,
           '${onHoleMeasurement.originToTargetYards}y · 6i',
         );
+        expect(onHoleMeasurement.suggestedApproachClub?.name, 'PW');
         expect(
           onHoleMeasurement.approachLabel,
-          '${onHoleMeasurement.targetToGreenYards}y',
+          '${onHoleMeasurement.targetToGreenYards}y · PW',
         );
         expect(
           onHoleMeasurement.originSegmentMidpoint!.latitude,
@@ -434,6 +436,57 @@ void main() {
         );
         expect(noGps.origin, tee);
         expect(noGps.originToTargetYards, closeTo(272, 1));
+      },
+    );
+
+    test(
+      'applies Plays Like weather/slope adjustments to both reticle segments and switches back when playsLikeEnabled is false',
+      () {
+        // Northbound 400y hole; target 250y from tee -> 250y carry, 150y approach.
+        final target = destinationPoint(
+          origin: tee,
+          distanceYards: 250,
+          bearingDegrees: 0,
+        );
+        final headwind = CourseWeather(
+          temperatureF: 70,
+          windSpeedMph: 10, // +10% headwind (FROM North 0°)
+          windDirectionDeg: 0,
+          fetchedAt: DateTime.utc(2026, 6, 15, 14),
+        );
+
+        final playsLikeOn = calculateTargetMeasurement(
+          target: target,
+          pin: pin,
+          playerPosition: null,
+          clubs: sampleBag,
+          weather: headwind,
+          originElevationFeet: 100,
+          targetElevationFeet: 100,
+          greenElevationFeet: 118, // +18 ft (+6y) uphill on approach
+          playsLikeEnabled: true,
+        );
+        // Carry: 250y + 10% wind = ~275y; Approach: 150y + 10% wind (+15y) + 6y uphill = ~171y -> 6i (175y)!
+        expect(playsLikeOn.carryPlaysLikeYards, greaterThan(270));
+        expect(playsLikeOn.approachPlaysLikeYards, inInclusiveRange(170, 173));
+        expect(playsLikeOn.suggestedApproachClub?.name, '6i');
+        expect(playsLikeOn.approachLabel, contains(' · 6i'));
+
+        final playsLikeOff = calculateTargetMeasurement(
+          target: target,
+          pin: pin,
+          playerPosition: null,
+          clubs: sampleBag,
+          weather: headwind,
+          originElevationFeet: 100,
+          targetElevationFeet: 100,
+          greenElevationFeet: 118,
+          playsLikeEnabled: false,
+        );
+        expect(playsLikeOff.carryPlaysLikeYards, isNull);
+        expect(playsLikeOff.approachPlaysLikeYards, isNull);
+        // Flat 150y matches 7i (160y) instead of 6i.
+        expect(playsLikeOff.suggestedApproachClub?.name, '7i');
       },
     );
 

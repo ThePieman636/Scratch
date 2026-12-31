@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -11,12 +12,17 @@ import 'package:latlong2/latlong.dart' hide Path;
 
 import '../models/course_hole_pin.dart';
 import '../models/user_club.dart';
+import '../providers/caddie_preferences_provider.dart';
 import '../providers/hole_pins_provider.dart';
 import '../providers/user_clubs_provider.dart';
+import '../services/elevation_service.dart';
 import '../services/location_service.dart';
 import '../services/osm_hole_import_service.dart';
+import '../services/weather_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/caddie_planner.dart';
 import '../utils/hole_map_geometry.dart';
+import '../utils/plays_like_calculator.dart';
 import 'ui/glass_surface.dart';
 
 const String esriWorldImageryUrlTemplate =
@@ -91,6 +97,8 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
   LatLng? _displayedTargetPosition;
   bool _isDraggingTarget = false;
   bool _showDistanceArcs = false;
+  bool _showCaddieCard = false;
+  String? _lastElevationSignature;
   bool _showAutoMappedToast = false;
   bool _hasShownAutoMappedToastForCourse = false;
   bool _retryImportDismissed = false;
@@ -140,6 +148,8 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         _targetPosition = null;
         _displayedTargetPosition = null;
         _isDraggingTarget = false;
+        _showCaddieCard = false;
+        _lastElevationSignature = null;
         _hasFramedPinsForCurrentHole = false;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -610,8 +620,95 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         _targetPosition = null;
         _displayedTargetPosition = null;
         _isDraggingTarget = false;
+        _showCaddieCard = false;
       }
     });
+  }
+
+  void _toggleCaddieCard() {
+    HapticFeedback.selectionClick();
+    setState(() {
+      _showCaddieCard = !_showCaddieCard;
+      if (_showCaddieCard) {
+        _placementMode = _PinPlacementMode.none;
+      }
+    });
+  }
+
+  void _applyCaddiePlanOption({
+    required CaddiePlanOption option,
+    required LatLng? origin,
+    required LatLng? green,
+  }) {
+    final carryYards = option.layupCarryYards;
+    if (carryYards == null ||
+        carryYards <= 0 ||
+        origin == null ||
+        green == null) {
+      setState(() => _showCaddieCard = false);
+      return;
+    }
+
+    final holeBearing = calculateCompassBearing(origin, green);
+    final layupTarget = destinationPoint(
+      origin: origin,
+      distanceYards: carryYards.toDouble(),
+      bearingDegrees: holeBearing,
+    );
+    HapticFeedback.selectionClick();
+    setState(() {
+      _showCaddieCard = false;
+      _placementMode = _PinPlacementMode.none;
+    });
+    _setTargetPosition(layupTarget);
+  }
+
+  void _scheduleElevationFetch(List<LatLng?> candidates) {
+    if (_isDraggingTarget) return;
+    final elevationService = ref.read(elevationServiceProvider);
+    final points = <LatLng>[];
+    for (final pt in candidates) {
+      if (pt != null) points.add(pt);
+    }
+    if (points.isEmpty) return;
+
+    final uncached = points
+        .where((p) => elevationService.getCachedElevationFeet(p) == null)
+        .toList();
+    if (uncached.isEmpty) return;
+
+    final signature = uncached.map(ElevationService.cacheKeyFor).join('|');
+    if (signature == _lastElevationSignature) return;
+    _lastElevationSignature = signature;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(
+        elevationService.getElevationsFeet(uncached).then((values) {
+          if (!mounted) return;
+          if (values.any((v) => v != null)) {
+            setState(() {});
+          }
+        }),
+      );
+    });
+  }
+
+  Future<void> _showPlaysLikeBreakdownSheet({
+    required BuildContext context,
+    required PlaysLikeResult? playsLikeResult,
+    required CourseWeather? weather,
+    required int? actualYards,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (_) => _PlaysLikeBreakdownSheet(
+        playsLikeResult: playsLikeResult,
+        weather: weather,
+        actualYards: actualYards,
+      ),
+    );
   }
 
   @override
@@ -630,6 +727,8 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
       courseOsmImportStatusProvider(widget.courseKey),
     );
     final tileProvider = ref.watch(holeMapTileProviderProvider);
+    final caddiePrefs = ref.watch(caddiePreferencesProvider);
+    final elevationService = ref.watch(elevationServiceProvider);
 
     _triggerAutoMappedToastIfNeeded(pinSource);
 
@@ -660,16 +759,93 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
     final int? frontDistanceYards = yardageDisplay.frontDistanceYards;
     final int? backDistanceYards = yardageDisplay.backDistanceYards;
 
+    // Resolve live weather for the active course location (cached 15 min per ~0.01°).
+    final LatLng? weatherCoord =
+        greenPos ??
+        teePos ??
+        _playerPosition ??
+        (widget.fallbackLatitude != null && widget.fallbackLongitude != null
+            ? LatLng(widget.fallbackLatitude!, widget.fallbackLongitude!)
+            : null);
+    final CourseWeather? weather = weatherCoord != null
+        ? ref
+              .watch(courseWeatherProvider(weatherKeyFromLatLng(weatherCoord)))
+              .value
+        : null;
+
+    // Schedule non-blocking elevation lookups for origin, green, and resting reticle.
+    _scheduleElevationFetch(<LatLng?>[lineOrigin, greenPos, _targetPosition]);
+
+    final double? originElevFt = lineOrigin != null
+        ? elevationService.getCachedElevationFeet(lineOrigin)
+        : null;
+    final double? greenElevFt = greenPos != null
+        ? elevationService.getCachedElevationFeet(greenPos)
+        : null;
+
+    final int? actualHoleYards = liveDistanceToGreen ?? teeToGreenDistance;
+    final double holeBearingDeg = (lineOrigin != null && greenPos != null)
+        ? calculateCompassBearing(lineOrigin, greenPos)
+        : (initialPlan.bearingDegrees ?? 0.0);
+    final double? holeElevDiffFt = (originElevFt != null && greenElevFt != null)
+        ? greenElevFt - originElevFt
+        : null;
+
+    final PlaysLikeResult? holePlaysLike =
+        (actualHoleYards != null && actualHoleYards > 0)
+        ? PlaysLikeCalculator.calculate(
+            actualYards: actualHoleYards,
+            shotBearingDeg: holeBearingDeg,
+            holeBearingDeg: holeBearingDeg,
+            elevationDiffFeet: holeElevDiffFt,
+            weather: weather,
+          )
+        : null;
+
+    final bool hasPlaysLikeData =
+        holePlaysLike != null && holePlaysLike.hasAdjustments;
+    final int? displayedPlaysLikeYards =
+        (caddiePrefs.playsLikeEnabled && hasPlaysLikeData)
+        ? holePlaysLike.playsLikeYards
+        : null;
+
     final displayedTarget = _displayedTargetPosition;
-    final userClubs = displayedTarget != null
+    final bool needsUserClubs = displayedTarget != null || _showCaddieCard;
+    final userClubs = needsUserClubs
         ? (ref.watch(userClubsProvider).value ?? const <UserClub>[])
         : const <UserClub>[];
+
+    final LatLng? measureOrigin = displayedTarget != null
+        ? resolveMeasurementOrigin(pin: pin, playerPosition: _playerPosition)
+        : null;
+    final double? measureOriginElevFt = measureOrigin != null
+        ? elevationService.getCachedElevationFeet(measureOrigin)
+        : null;
+    final double? targetElevFt = displayedTarget != null
+        ? elevationService.getCachedElevationFeet(displayedTarget)
+        : null;
+
     final TargetMeasurement? measurement = displayedTarget != null
         ? calculateTargetMeasurement(
             target: displayedTarget,
             pin: pin,
             playerPosition: _playerPosition,
             clubs: userClubs,
+            weather: weather,
+            originElevationFeet: measureOriginElevFt,
+            targetElevationFeet: targetElevFt,
+            greenElevationFeet: greenElevFt,
+            playsLikeEnabled: caddiePrefs.playsLikeEnabled,
+          )
+        : null;
+
+    final CaddieHolePlan? caddiePlan =
+        (_showCaddieCard && actualHoleYards != null && actualHoleYards > 0)
+        ? CaddiePlanner.planHole(
+            actualYards: actualHoleYards,
+            playsLikeYards: displayedPlaysLikeYards,
+            clubs: userClubs,
+            preferredApproachYards: caddiePrefs.preferredApproachYards,
           )
         : null;
 
@@ -812,7 +988,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         Marker(
           key: const ValueKey('hole-map-carry-badge'),
           point: measurement.originSegmentMidpoint!,
-          width: 132,
+          width: 168,
           height: 30,
           rotate: true,
           child: IgnorePointer(
@@ -831,7 +1007,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         Marker(
           key: const ValueKey('hole-map-approach-badge'),
           point: measurement.greenSegmentMidpoint!,
-          width: 92,
+          width: 168,
           height: 30,
           rotate: true,
           child: IgnorePointer(
@@ -900,6 +1076,13 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
         (pin == null || (!pin.hasTee && !pin.hasGreen)) &&
         _placementMode == _PinPlacementMode.none;
     final topSafePadding = MediaQuery.paddingOf(context).top;
+
+    final double windArrowDeg = weather != null
+        ? PlaysLikeCalculator.computeWindArrowRotationDeg(
+            windFromDeg: weather.windDirectionDeg,
+            holeBearingDeg: holeBearingDeg,
+          )
+        : 0.0;
 
     return Stack(
       children: [
@@ -1014,8 +1197,28 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
           ),
         ),
 
+        // Hole-Oriented Wind & Temp Pill (tucked cleanly below top-left Back button)
+        if (weather != null && _placementMode == _PinPlacementMode.none)
+          Positioned(
+            top: topSafePadding + 68,
+            left: 12,
+            child: _WindPill(
+              key: const ValueKey('hole-map-wind-pill'),
+              windSpeedMph: weather.windSpeedMph,
+              temperatureF: weather.temperatureF,
+              windArrowRotationDeg: windArrowDeg,
+              onTap: () => _showPlaysLikeBreakdownSheet(
+                context: context,
+                playsLikeResult: holePlaysLike,
+                weather: weather,
+                actualYards: actualHoleYards,
+              ),
+            ),
+          ),
+
         // Bottom-Center Non-Blocking Status & Toast Pills (tucked clear of the green & flagstick)
-        if (showAutoMappedToast || showGpsChip || showRetryImportChip)
+        if (!_showCaddieCard &&
+            (showAutoMappedToast || showGpsChip || showRetryImportChip))
           Positioned(
             left: 124,
             right: 68,
@@ -1055,19 +1258,48 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             ),
           ),
 
-        // Bottom-Left Live Yardage Card
+        // Bottom-Left Stack: Toggleable Pocket Caddie Card directly above Live Yardage Card
         Positioned(
           left: 12,
+          right: 68,
           bottom: widget.bottomHudPadding,
-          child: _LiveYardageCard(
-            liveDistanceToGreen: liveDistanceToGreen,
-            teeToGreenDistance: teeToGreenDistance,
-            frontDistanceYards: frontDistanceYards,
-            backDistanceYards: backDistanceYards,
-            hasGreenPin: greenPos != null,
-            onTapSetFlag: greenPos == null
-                ? () => _togglePlacementMode(_PinPlacementMode.setGreen)
-                : null,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (_showCaddieCard) ...[
+                _CaddiePlanCard(
+                  key: const ValueKey('hole-map-caddie-card'),
+                  plan: caddiePlan,
+                  hasGreenPin: greenPos != null,
+                  onClose: () => setState(() => _showCaddieCard = false),
+                  onSelectOption: (option) => _applyCaddiePlanOption(
+                    option: option,
+                    origin: lineOrigin,
+                    green: greenPos,
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+              _LiveYardageCard(
+                liveDistanceToGreen: liveDistanceToGreen,
+                teeToGreenDistance: teeToGreenDistance,
+                playsLikeDistance: displayedPlaysLikeYards,
+                isPlaysLikeEnabled: caddiePrefs.playsLikeEnabled,
+                hasPlaysLikeData: hasPlaysLikeData,
+                frontDistanceYards: frontDistanceYards,
+                backDistanceYards: backDistanceYards,
+                hasGreenPin: greenPos != null,
+                onTap: greenPos == null
+                    ? () => _togglePlacementMode(_PinPlacementMode.setGreen)
+                    : () => _showPlaysLikeBreakdownSheet(
+                        context: context,
+                        playsLikeResult: holePlaysLike,
+                        weather: weather,
+                        actualYards: actualHoleYards,
+                      ),
+              ),
+            ],
           ),
         ),
 
@@ -1079,6 +1311,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             isSetGreenActive: _placementMode == _PinPlacementMode.setGreen,
             isSetTeeActive: _placementMode == _PinPlacementMode.setTee,
             isDistanceArcsActive: _showDistanceArcs,
+            isCaddieActive: _showCaddieCard,
             isKeepScreenAwake: widget.isKeepScreenAwake,
             hasGreenPin: greenPos != null,
             hasPlayerGps: _playerPosition != null,
@@ -1088,6 +1321,7 @@ class _HoleMapViewState extends ConsumerState<HoleMapView>
             onToggleSetTee: () =>
                 _togglePlacementMode(_PinPlacementMode.setTee),
             onToggleDistanceArcs: _toggleDistanceArcs,
+            onToggleCaddie: _toggleCaddieCard,
             onToggleKeepScreenAwake: widget.onToggleKeepScreenAwake,
             onRecenter: () => _handleRecenter(pin),
             onOpenFullScorecard: widget.onOpenFullScorecard,
@@ -1400,25 +1634,565 @@ class _RetryImportPill extends StatelessWidget {
   }
 }
 
-class _LiveYardageCard extends StatelessWidget {
-  final int? liveDistanceToGreen;
-  final int? teeToGreenDistance;
-  final int? frontDistanceYards;
-  final int? backDistanceYards;
-  final bool hasGreenPin;
-  final VoidCallback? onTapSetFlag;
+class _WindPill extends StatelessWidget {
+  final double windSpeedMph;
+  final double temperatureF;
+  final double windArrowRotationDeg;
+  final VoidCallback onTap;
 
-  const _LiveYardageCard({
-    required this.liveDistanceToGreen,
-    required this.teeToGreenDistance,
-    this.frontDistanceYards,
-    this.backDistanceYards,
-    required this.hasGreenPin,
-    required this.onTapSetFlag,
+  const _WindPill({
+    super.key,
+    required this.windSpeedMph,
+    required this.temperatureF,
+    required this.windArrowRotationDeg,
+    required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final speedLabel = '${windSpeedMph.round()} mph';
+    final tempLabel = '${temperatureF.round()}°';
+
+    return Tooltip(
+      message: 'Wind & Plays Like details',
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(18),
+        onTap: onTap,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Transform.rotate(
+              key: const ValueKey('hole-map-wind-arrow'),
+              angle: windArrowRotationDeg * math.pi / 180.0,
+              child: Icon(
+                Icons.navigation_rounded,
+                size: 13,
+                color: colorScheme.primary,
+              ),
+            ),
+            const SizedBox(width: 5),
+            Text(
+              speedLabel,
+              key: const ValueKey('hole-map-wind-speed'),
+              style: AppTheme.tabular(
+                const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 5),
+              child: Text(
+                '·',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white54,
+                ),
+              ),
+            ),
+            Text(
+              tempLabel,
+              key: const ValueKey('hole-map-wind-temp'),
+              style: AppTheme.tabular(
+                const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white70,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaddiePlanCard extends StatelessWidget {
+  final CaddieHolePlan? plan;
+  final bool hasGreenPin;
+  final VoidCallback onClose;
+  final ValueChanged<CaddiePlanOption> onSelectOption;
+
+  const _CaddiePlanCard({
+    super.key,
+    required this.plan,
+    required this.hasGreenPin,
+    required this.onClose,
+    required this.onSelectOption,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final currentPlan = plan;
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 280),
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(18),
+        borderColor: colorScheme.primary.withValues(alpha: 0.45),
+        padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.auto_awesome, size: 14, color: colorScheme.primary),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'Pocket Caddie',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+                if (currentPlan != null && currentPlan.hasYardagedClubs)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: Text(
+                      currentPlan.usesPlaysLike
+                          ? 'Plays ${currentPlan.effectiveYards}y'
+                          : '${currentPlan.effectiveYards}y',
+                      style: AppTheme.tabular(
+                        TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: colorScheme.primary,
+                        ),
+                      ),
+                    ),
+                  ),
+                IconButton(
+                  tooltip: 'Close Pocket Caddie',
+                  icon: const Icon(
+                    Icons.close,
+                    size: 14,
+                    color: Colors.white70,
+                  ),
+                  style: IconButton.styleFrom(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints(
+                    minWidth: 24,
+                    minHeight: 24,
+                  ),
+                  onPressed: onClose,
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            if (!hasGreenPin || currentPlan == null)
+              const Text(
+                'Set a Green pin on the map to get club and layup plans.',
+                style: TextStyle(fontSize: 11, color: Colors.white70),
+              )
+            else if (!currentPlan.hasYardagedClubs)
+              const Text(
+                'Add club target yardages in My Bag to unlock Pocket Caddie.',
+                style: TextStyle(fontSize: 11, color: Colors.white70),
+              )
+            else ...[
+              for (var i = 0; i < currentPlan.options.length; i++) ...[
+                if (i > 0) const SizedBox(height: 6),
+                _CaddiePlanOptionRow(
+                  option: currentPlan.options[i],
+                  preferredApproachYards: currentPlan.preferredApproachYards,
+                  onTap: () => onSelectOption(currentPlan.options[i]),
+                ),
+              ],
+              if (currentPlan.options.any((o) => o.isTwoShotPlan)) ...[
+                const SizedBox(height: 5),
+                const Text(
+                  'Tap a 2-shot plan to drop the layup reticle',
+                  style: TextStyle(fontSize: 10, color: Colors.white54),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _CaddiePlanOptionRow extends StatelessWidget {
+  final CaddiePlanOption option;
+  final int preferredApproachYards;
+  final VoidCallback onTap;
+
+  const _CaddiePlanOptionRow({
+    required this.option,
+    required this.preferredApproachYards,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isSmart = option.type == CaddiePlanOptionType.smartLayup;
+    final isDirect = option.type == CaddiePlanOptionType.direct;
+    final accent = isSmart || isDirect ? colorScheme.primary : Colors.white;
+
+    return Material(
+      color: Colors.white.withValues(alpha: 0.06),
+      borderRadius: BorderRadius.circular(12),
+      child: InkWell(
+        key: ValueKey('hole-map-caddie-option-${option.type.name}'),
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isSmart || isDirect
+                  ? colorScheme.primary.withValues(alpha: 0.4)
+                  : const Color(0x22FFFFFF),
+            ),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            option.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: accent,
+                            ),
+                          ),
+                        ),
+                        if (isSmart) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Pref ${preferredApproachYards}y',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppTheme.tabular(
+                                const TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white54,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      option.summary,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTheme.tabular(
+                        const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (option.isTwoShotPlan) ...[
+                const SizedBox(width: 6),
+                Icon(
+                  Icons.gps_fixed_rounded,
+                  size: 14,
+                  color: accent.withValues(alpha: 0.9),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlaysLikeBreakdownSheet extends ConsumerWidget {
+  final PlaysLikeResult? playsLikeResult;
+  final CourseWeather? weather;
+  final int? actualYards;
+
+  const _PlaysLikeBreakdownSheet({
+    required this.playsLikeResult,
+    required this.weather,
+    required this.actualYards,
+  });
+
+  String _formatSignedYards(double delta) {
+    final rounded = delta.round();
+    if (rounded > 0) return '+${rounded}y';
+    if (rounded < 0) return '${rounded}y';
+    return '0y';
+  }
+
+  String _formatWindDetail(PlaysLikeResult result, CourseWeather weather) {
+    final head = result.headwindMph;
+    final cross = result.crosswindMph;
+    final parts = <String>[];
+    if (head.abs() >= 1.5) {
+      parts.add('${head.abs().round()} mph ${head > 0 ? 'head' : 'tail'}');
+    }
+    if (cross.abs() >= 2.0) {
+      parts.add('${cross.abs().round()} mph ${cross > 0 ? 'R→L' : 'L→R'}');
+    }
+    if (parts.isEmpty) {
+      return '${weather.windSpeedMph.round()} mph calm';
+    }
+    return parts.join(', ');
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final prefs = ref.watch(caddiePreferencesProvider);
+    final result = playsLikeResult;
+    final rawYards = actualYards ?? result?.actualYards;
+
+    return Padding(
+      key: const ValueKey('plays-like-breakdown-sheet'),
+      padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.air_rounded, size: 20, color: colorScheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Plays Like Yardage',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        color: colorScheme.onSurface,
+                      ),
+                    ),
+                    Text(
+                      prefs.playsLikeEnabled
+                          ? 'Slope, wind & air density active'
+                          : 'Tournament mode — flat GPS only',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                key: const ValueKey('plays-like-toggle-switch'),
+                value: prefs.playsLikeEnabled,
+                onChanged: (enabled) => ref
+                    .read(caddiePreferencesProvider.notifier)
+                    .setPlaysLikeEnabled(enabled),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          const Divider(height: 1),
+          const SizedBox(height: 12),
+          _BreakdownRow(
+            label: 'Actual GPS',
+            detail: 'Straight-line distance',
+            value: rawYards != null ? '${rawYards}y' : '--',
+            valueColor: colorScheme.onSurface,
+          ),
+          const SizedBox(height: 10),
+          _BreakdownRow(
+            label: 'Slope',
+            detail: result?.elevationDiffFeet != null
+                ? (result!.elevationDiffFeet!.round() == 0
+                      ? 'Level'
+                      : '${result.elevationDiffFeet! > 0 ? '+' : ''}${result.elevationDiffFeet!.round()} ft ${result.elevationDiffFeet! > 0 ? 'uphill' : 'downhill'}')
+                : 'Unavailable',
+            value: result?.elevationDiffFeet != null
+                ? _formatSignedYards(result!.slopeDeltaYards)
+                : '—',
+            valueColor: result?.elevationDiffFeet != null
+                ? colorScheme.onSurface
+                : colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 10),
+          _BreakdownRow(
+            label: 'Wind',
+            detail: (weather != null && result != null)
+                ? _formatWindDetail(result, weather!)
+                : 'Unavailable',
+            value: (weather != null && result != null)
+                ? _formatSignedYards(result.windDeltaYards)
+                : '—',
+            valueColor: weather != null
+                ? colorScheme.onSurface
+                : colorScheme.onSurfaceVariant,
+          ),
+          const SizedBox(height: 10),
+          _BreakdownRow(
+            label: 'Temperature',
+            detail: weather != null
+                ? '${weather!.temperatureF.round()}°F air density'
+                : 'Unavailable',
+            value: (weather != null && result != null)
+                ? _formatSignedYards(result.tempDeltaYards)
+                : '—',
+            valueColor: weather != null
+                ? colorScheme.onSurface
+                : colorScheme.onSurfaceVariant,
+          ),
+          if (result != null && result.hasAdjustments) ...[
+            const SizedBox(height: 12),
+            const Divider(height: 1),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Text(
+                  prefs.playsLikeEnabled ? 'Plays Like' : 'Tournament Flat',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  prefs.playsLikeEnabled
+                      ? '${result.playsLikeYards}y'
+                      : '${result.actualYards}y',
+                  key: const ValueKey('plays-like-sheet-total'),
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w800,
+                      color: prefs.playsLikeEnabled
+                          ? colorScheme.primary
+                          : colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BreakdownRow extends StatelessWidget {
+  final String label;
+  final String detail;
+  final String value;
+  final Color valueColor;
+
+  const _BreakdownRow({
+    required this.label,
+    required this.detail,
+    required this.value,
+    required this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurface,
+                ),
+              ),
+              Text(
+                detail,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        Text(
+          value,
+          style: AppTheme.tabular(
+            TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: valueColor,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _LiveYardageCard extends StatelessWidget {
+  final int? liveDistanceToGreen;
+  final int? teeToGreenDistance;
+  final int? playsLikeDistance;
+  final bool isPlaysLikeEnabled;
+  final bool hasPlaysLikeData;
+  final int? frontDistanceYards;
+  final int? backDistanceYards;
+  final bool hasGreenPin;
+  final VoidCallback? onTap;
+
+  const _LiveYardageCard({
+    required this.liveDistanceToGreen,
+    required this.teeToGreenDistance,
+    this.playsLikeDistance,
+    this.isPlaysLikeEnabled = true,
+    this.hasPlaysLikeData = false,
+    this.frontDistanceYards,
+    this.backDistanceYards,
+    required this.hasGreenPin,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     final scratchColors = ScratchColors.of(context);
     final String valueText;
     final String labelText;
@@ -1450,7 +2224,7 @@ class _LiveYardageCard extends StatelessWidget {
 
     return GlassSurface(
       borderRadius: BorderRadius.circular(20),
-      onTap: onTapSetFlag,
+      onTap: onTap,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 96),
         child: Padding(
@@ -1495,6 +2269,33 @@ class _LiveYardageCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (playsLikeDistance != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  'PLAYS ${playsLikeDistance}y',
+                  key: const ValueKey('hole-map-plays-like-value'),
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.4,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ] else if (!isPlaysLikeEnabled && hasPlaysLikeData) ...[
+                const SizedBox(height: 4),
+                const Text(
+                  'PLAYS OFF',
+                  key: ValueKey('hole-map-plays-like-off'),
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.5,
+                    color: Colors.white54,
+                  ),
+                ),
+              ],
               if (showFrontBack) ...[
                 const SizedBox(height: 4),
                 Text(
@@ -1522,6 +2323,7 @@ class _RightIconRail extends StatelessWidget {
   final bool isSetGreenActive;
   final bool isSetTeeActive;
   final bool isDistanceArcsActive;
+  final bool isCaddieActive;
   final bool? isKeepScreenAwake;
   final bool hasGreenPin;
   final bool hasPlayerGps;
@@ -1529,6 +2331,7 @@ class _RightIconRail extends StatelessWidget {
   final VoidCallback onToggleSetGreen;
   final VoidCallback onToggleSetTee;
   final VoidCallback onToggleDistanceArcs;
+  final VoidCallback onToggleCaddie;
   final VoidCallback? onToggleKeepScreenAwake;
   final VoidCallback onRecenter;
   final VoidCallback? onOpenFullScorecard;
@@ -1537,6 +2340,7 @@ class _RightIconRail extends StatelessWidget {
     required this.isSetGreenActive,
     required this.isSetTeeActive,
     required this.isDistanceArcsActive,
+    required this.isCaddieActive,
     this.isKeepScreenAwake,
     required this.hasGreenPin,
     required this.hasPlayerGps,
@@ -1544,6 +2348,7 @@ class _RightIconRail extends StatelessWidget {
     required this.onToggleSetGreen,
     required this.onToggleSetTee,
     required this.onToggleDistanceArcs,
+    required this.onToggleCaddie,
     this.onToggleKeepScreenAwake,
     required this.onRecenter,
     required this.onOpenFullScorecard,
@@ -1588,6 +2393,16 @@ class _RightIconRail extends StatelessWidget {
             activeColor: colorScheme.primary,
             iconColor: hasGreenPin ? Colors.white70 : Colors.white30,
             onPressed: onToggleDistanceArcs,
+          ),
+          const _RailDivider(),
+          _RailIconButton(
+            key: const ValueKey('hole-map-caddie-toggle'),
+            icon: Icons.auto_awesome,
+            tooltip: 'Pocket Caddie',
+            isActive: isCaddieActive,
+            activeColor: colorScheme.primary,
+            iconColor: hasGreenPin ? colorScheme.primary : Colors.white54,
+            onPressed: onToggleCaddie,
           ),
           if (onToggleKeepScreenAwake != null) ...[
             const _RailDivider(),
@@ -1657,7 +2472,7 @@ class _RailIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(2),
       child: DecoratedBox(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
@@ -1667,10 +2482,13 @@ class _RailIconButton extends StatelessWidget {
           tooltip: tooltip,
           icon: Icon(
             icon,
-            size: 20,
+            size: 19,
             color: isActive ? Colors.white : iconColor,
           ),
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+          style: IconButton.styleFrom(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
           padding: EdgeInsets.zero,
           onPressed: onPressed,
         ),
@@ -2034,44 +2852,47 @@ class _InlineMeasurementBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GlassSurface(
-      borderRadius: BorderRadius.circular(14),
-      borderColor: accentColor.withValues(alpha: 0.55),
-      borderWidth: 1.0,
-      blurSigma: 10.0,
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (showCarryDot) ...[
-            Container(
-              width: 6,
-              height: 6,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: accentColor,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: GlassSurface(
+        borderRadius: BorderRadius.circular(14),
+        borderColor: accentColor.withValues(alpha: 0.55),
+        borderWidth: 1.0,
+        blurSigma: 10.0,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showCarryDot) ...[
+              Container(
+                width: 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: accentColor,
+                ),
+              ),
+              const SizedBox(width: 5),
+            ] else if (icon != null) ...[
+              Icon(icon, size: 11, color: accentColor),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              maxLines: 1,
+              softWrap: false,
+              style: AppTheme.tabular(
+                const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white,
+                  height: 1.1,
+                  letterSpacing: 0.1,
+                ),
               ),
             ),
-            const SizedBox(width: 5),
-          ] else if (icon != null) ...[
-            Icon(icon, size: 11, color: accentColor),
-            const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            maxLines: 1,
-            softWrap: false,
-            style: AppTheme.tabular(
-              const TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: Colors.white,
-                height: 1.1,
-                letterSpacing: 0.1,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

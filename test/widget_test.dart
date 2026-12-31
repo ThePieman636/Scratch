@@ -18,11 +18,15 @@ import 'package:scratch/models/course_hole_pin.dart';
 import 'package:scratch/models/hole.dart';
 import 'package:scratch/models/round.dart';
 import 'package:scratch/models/user_club.dart';
+import 'package:scratch/providers/caddie_preferences_provider.dart';
+import 'package:scratch/screens/my_bag_screen.dart';
 import 'package:scratch/services/course_api_service.dart';
+import 'package:scratch/services/elevation_service.dart';
 import 'package:scratch/services/location_course_search_service.dart';
 import 'package:scratch/services/location_service.dart';
 import 'package:scratch/services/osm_hole_import_service.dart';
 import 'package:scratch/services/wakelock_service.dart';
+import 'package:scratch/services/weather_service.dart';
 import 'package:scratch/theme/app_theme.dart';
 import 'package:scratch/widgets/hole_map_view.dart';
 import 'package:scratch/widgets/ui/glass_surface.dart';
@@ -696,6 +700,8 @@ void main() {
       expect(find.text('265 yds'), findsOneWidget);
 
       // Delete Putter and verify both the card and its empty section disappear.
+      await tester.drag(find.byType(ListView), const Offset(0, -160));
+      await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('Delete club').last);
       await tester.pumpAndSettle();
       expect(find.text('Putter'), findsNothing);
@@ -2578,6 +2584,308 @@ void main() {
       expect(clearRect.top, lessThan(topPillRectAfter.bottom));
       expect(clearRect.overlaps(topPillRectAfter), isFalse);
       expect(clearRect.overlaps(greenMarkerRect), isFalse);
+    },
+  );
+
+  testWidgets(
+    'HoleMapView renders Wind pill, PLAYS ___y breakdown/toggle, dual-club reticle badges, and Pocket Caddie 2-shot layup drop without overflow on 360px',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      // ~292-yard flat (~331y Plays Like into 11 mph headwind + 18 ft uphill) Par 4
+      final pinRepo = InMemoryHolePinRepository(
+        initialPins: [
+          CourseHolePin(
+            id: 'caddie-pin-1',
+            courseKey: 'caddie links',
+            holeNumber: 1,
+            teeLat: 36.5660,
+            teeLng: -121.9500,
+            greenLat: 36.56840,
+            greenLng: -121.9500,
+          ),
+        ],
+      );
+      final bagRepo = InMemoryUserClubRepository(
+        initialClubs: [
+          UserClub(
+            id: 'd',
+            name: 'Driver',
+            category: ClubCategory.wood,
+            sortOrder: 10,
+            targetYardage: 250,
+          ),
+          UserClub(
+            id: '5w',
+            name: '5W',
+            category: ClubCategory.wood,
+            sortOrder: 30,
+            targetYardage: 215,
+          ),
+          UserClub(
+            id: '5i',
+            name: '5i',
+            category: ClubCategory.iron,
+            sortOrder: 100,
+            targetYardage: 185,
+          ),
+          UserClub(
+            id: '7i',
+            name: '7i',
+            category: ClubCategory.iron,
+            sortOrder: 120,
+            targetYardage: 160,
+          ),
+          UserClub(
+            id: '9i',
+            name: '9i',
+            category: ClubCategory.iron,
+            sortOrder: 140,
+            targetYardage: 135,
+          ),
+          UserClub(
+            id: 'pw',
+            name: 'PW',
+            category: ClubCategory.wedge,
+            sortOrder: 150,
+            targetYardage: 110,
+          ),
+          UserClub(
+            id: 'sw',
+            name: 'SW',
+            category: ClubCategory.wedge,
+            sortOrder: 170,
+            targetYardage: 85,
+          ),
+        ],
+      );
+      final prefsRepo = InMemoryCaddiePreferencesRepository();
+      final mockWeather = WeatherService(
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'current': {
+                'temperature_2m': 68.0,
+                'wind_speed_10m': 11.0,
+                'wind_direction_10m':
+                    0.0, // Straight headwind on Northbound hole
+              },
+            }),
+            200,
+          ),
+        ),
+      );
+      final mockElevation = ElevationService(
+        client: MockClient((request) async {
+          final y =
+              double.tryParse(request.url.queryParameters['y'] ?? '') ?? 0;
+          // Green sits +18 ft uphill from Tee (+6y slope).
+          final elevFt = y > 36.5680 ? 118.0 : 100.0;
+          return http.Response(jsonEncode({'value': elevFt}), 200);
+        }),
+      );
+      final fakeLocation = _FakeLocationService(
+        positions: const [
+          GpsCoordinate(latitude: 36.5660, longitude: -121.9500),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            holePinRepositoryProvider.overrideWithValue(pinRepo),
+            userClubRepositoryProvider.overrideWithValue(bagRepo),
+            caddiePreferencesRepositoryProvider.overrideWithValue(prefsRepo),
+            weatherServiceProvider.overrideWithValue(mockWeather),
+            elevationServiceProvider.overrideWithValue(mockElevation),
+            holeMapTileProviderProvider.overrideWithValue(
+              _OfflineTileProvider(),
+            ),
+            locationServiceProvider.overrideWithValue(fakeLocation),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.dark,
+            home: Scaffold(
+              body: HoleMapView(
+                courseKey: 'caddie links',
+                holeNumber: 1,
+                holePar: 4,
+                holeYardage: 335,
+                totalHoles: 18,
+                onBack: () {},
+                onPreviousHole: () {},
+                onNextHole: () {},
+                bottomHudPadding: 96.0,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Zero layout overflow on 360px screen.
+      expect(tester.takeException(), isNull);
+
+      // 1. Hole-oriented Wind pill displays wind speed + temp below top-left Back button,
+      //    completely clear of the top Hole pill and red flagstick.
+      expect(find.byKey(const ValueKey('hole-map-wind-pill')), findsOneWidget);
+      expect(find.text('11 mph'), findsOneWidget);
+      expect(find.text('68°'), findsOneWidget);
+      final windRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-wind-pill')),
+      );
+      final topPillRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-top-pill')),
+      );
+      final greenRect = tester.getRect(
+        find.byKey(const ValueKey('hole-map-green-marker')),
+      );
+      expect(windRect.top, greaterThanOrEqualTo(topPillRect.bottom));
+      expect(windRect.overlaps(topPillRect), isFalse);
+      expect(windRect.overlaps(greenRect), isFalse);
+
+      // 2. Bottom-left yardage card shows emerald PLAYS ___y > actual yardage.
+      final actualText = tester
+          .widget<Text>(find.byKey(const ValueKey('hole-map-distance-hud')))
+          .data!;
+      final actualYards = int.parse(actualText.replaceAll('y', ''));
+      final playsLikeFinder = find.byKey(
+        const ValueKey('hole-map-plays-like-value'),
+      );
+      expect(playsLikeFinder, findsOneWidget);
+      final playsLikeText = tester.widget<Text>(playsLikeFinder).data!;
+      expect(playsLikeText, startsWith('PLAYS '));
+      final playsLikeYards = int.parse(
+        playsLikeText.replaceAll('PLAYS ', '').replaceAll('y', ''),
+      );
+      expect(playsLikeYards, greaterThan(actualYards));
+
+      // 3. Open Pocket Caddie card from right icon rail -> shows Aggressive & Smart Layup cleanly.
+      await tester.tap(find.byKey(const ValueKey('hole-map-caddie-toggle')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('hole-map-caddie-card')),
+        findsOneWidget,
+      );
+      expect(find.text('Pocket Caddie'), findsOneWidget);
+      expect(find.text('Aggressive'), findsOneWidget);
+      expect(find.text('Smart Layup'), findsOneWidget);
+
+      // 4. Tap Smart Layup -> drops target reticle on fairway and shows dual-club badges!
+      await tester.tap(
+        find.byKey(const ValueKey('hole-map-caddie-option-smartLayup')),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('hole-map-caddie-card')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('hole-map-target-reticle')),
+        findsOneWidget,
+      );
+      final carryLabel = tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byKey(const ValueKey('hole-map-carry-badge')),
+              matching: find.byType(Text),
+            ),
+          )
+          .data!;
+      final approachLabel = tester
+          .widget<Text>(
+            find.descendant(
+              of: find.byKey(const ValueKey('hole-map-approach-badge')),
+              matching: find.byType(Text),
+            ),
+          )
+          .data!;
+      expect(carryLabel, contains('y · '));
+      expect(approachLabel, contains('y · '));
+
+      // 5. Tap yardage card -> opens Plays Like Breakdown sheet, toggle OFF -> hides PLAYS ___y.
+      await tester.tap(find.byKey(const ValueKey('hole-map-distance-hud')));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('plays-like-breakdown-sheet')),
+        findsOneWidget,
+      );
+      expect(find.text('Actual GPS'), findsOneWidget);
+      expect(find.text('Slope'), findsOneWidget);
+      expect(find.text('Wind'), findsOneWidget);
+      expect(find.text('Temperature'), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('plays-like-toggle-switch')));
+      await tester.pumpAndSettle();
+      expect(prefsRepo.stored.playsLikeEnabled, isFalse);
+
+      // Close sheet -> HUD reflects PLAYS OFF.
+      Navigator.of(
+        tester.element(
+          find.byKey(const ValueKey('plays-like-breakdown-sheet')),
+        ),
+      ).pop();
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('hole-map-plays-like-value')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('hole-map-plays-like-off')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'MyBagScreen displays Preferred Approach Distance selector (default 100y) and persists selection on 360px viewport',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(360, 780);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final prefsRepo = InMemoryCaddiePreferencesRepository();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            userClubRepositoryProvider.overrideWithValue(
+              InMemoryUserClubRepository(),
+            ),
+            caddiePreferencesRepositoryProvider.overrideWithValue(prefsRepo),
+          ],
+          child: MaterialApp(theme: AppTheme.dark, home: const MyBagScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byKey(const ValueKey('my-bag-preferred-approach-card')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('my-bag-preferred-approach-value')),
+            )
+            .data,
+        '100y',
+      );
+
+      await tester.tap(find.byKey(const ValueKey('my-bag-approach-chip-120')));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<Text>(
+              find.byKey(const ValueKey('my-bag-preferred-approach-value')),
+            )
+            .data,
+        '120y',
+      );
+      expect(prefsRepo.stored.preferredApproachYards, 120);
     },
   );
 }

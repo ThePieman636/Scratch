@@ -2,8 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/user_club.dart';
+import '../providers/caddie_preferences_provider.dart';
 import '../providers/user_clubs_provider.dart';
 import '../theme/app_theme.dart';
+import '../utils/caddie_planner.dart';
 import '../widgets/ui/scratch_card.dart';
 import '../widgets/ui/scratch_logo.dart';
 
@@ -22,6 +24,7 @@ class MyBagScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final clubsAsync = ref.watch(userClubsProvider);
+    final caddiePrefs = ref.watch(caddiePreferencesProvider);
     final colorScheme = Theme.of(context).colorScheme;
     final clubCount = clubsAsync.value?.length ?? 0;
 
@@ -93,11 +96,28 @@ class MyBagScreen extends ConsumerWidget {
             ),
           ),
           data: (clubs) {
+            final approachCard = _PreferredApproachCard(
+              selectedYards: caddiePrefs.preferredApproachYards,
+              onSelected: (yards) => ref
+                  .read(caddiePreferencesProvider.notifier)
+                  .setPreferredApproachYards(yards),
+            );
+
             if (clubs.isEmpty) {
-              return _EmptyBagState(colorScheme: colorScheme);
+              return ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
+                children: [
+                  approachCard,
+                  const SizedBox(height: 24),
+                  _EmptyBagState(colorScheme: colorScheme),
+                ],
+              );
             }
 
-            final groupedSections = <Widget>[];
+            final groupedSections = <Widget>[
+              approachCard,
+              const SizedBox(height: 4),
+            ];
             for (final category in ClubCategory.values) {
               final categoryClubs = clubs
                   .where((club) => club.category == category)
@@ -138,7 +158,7 @@ class MyBagScreen extends ConsumerWidget {
             }
 
             return ListView(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 88),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 108),
               children: groupedSections,
             );
           },
@@ -615,6 +635,104 @@ class _AddClubsSheetState extends ConsumerState<_AddClubsSheet> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _PreferredApproachCard extends StatelessWidget {
+  final int selectedYards;
+  final ValueChanged<int> onSelected;
+
+  const _PreferredApproachCard({
+    required this.selectedYards,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return ScratchCard(
+      key: const ValueKey('my-bag-preferred-approach-card'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.auto_awesome, size: 16, color: colorScheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Preferred Approach Distance',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colorScheme.primary.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: colorScheme.primary.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  '${selectedYards}y',
+                  key: const ValueKey('my-bag-preferred-approach-value'),
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.primary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(
+            'Target distance left for Pocket Caddie Smart Layups',
+            style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: preferredApproachPresets.map((yards) {
+              final isSelected = selectedYards == yards;
+              return ChoiceChip(
+                key: ValueKey('my-bag-approach-chip-$yards'),
+                label: Text(
+                  '${yards}y',
+                  style: AppTheme.tabular(
+                    TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: isSelected
+                          ? colorScheme.onPrimary
+                          : colorScheme.onSurface,
+                    ),
+                  ),
+                ),
+                selected: isSelected,
+                selectedColor: colorScheme.primary,
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                onSelected: (_) => onSelected(yards),
+              );
+            }).toList(),
+          ),
+        ],
       ),
     );
   }
